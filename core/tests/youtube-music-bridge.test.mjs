@@ -238,6 +238,19 @@ function createYouTubeMusic() {
 
     const network = {
         async fetch(path, params) {
+            if (path === "/next") {
+                // A song's radio: the song first, then what follows it,
+                // deep inside the watch page's tabs.
+                requests.push(`radio:${params.playlistId}`);
+                const ids = [params.videoId, "purple", "lights"];
+                return {
+                    contents: { singleColumnMusicWatchNextResultsRenderer: { tabbedRenderer: { watchNextTabbedResultsRenderer: {
+                        tabs: [{ tabRenderer: { content: { musicQueueRenderer: { content: { playlistPanelRenderer: {
+                            contents: ids.map(queueItem),
+                        } } } } } }],
+                    } } } },
+                };
+            }
             requests.push(path === "/search" ? `search:${params.query}` : `queue:${params.videoIds.join(",")}`);
             if (path === "/music/get_queue") {
                 return { queueDatas: params.videoIds.filter(id => CATALOG[id]).map(id => ({ content: queueItem(id) })) };
@@ -665,26 +678,26 @@ test("A new list as long as the old one is shared too", () => withAdapter(async 
     assert.ok(!replace.entries.some(entry => entry.entryId.startsWith("session-")), "new entries, not the old ones");
 }));
 
-test("Autoplay and repeat are switched off for a session, kept off, and put back", () => withAdapter(page => {
+test("Repeat is switched off for a session and put back; autoplay is left alone", () => withAdapter(page => {
     page.store.dispatch({ type: "SET_REPEAT", payload: "ALL" });
 }, async ({ bridge, page, events }) => {
     const queue = () => page.store.getState().queue;
 
     const previous = await bridge.prepareForSession();
-    assert.deepEqual({ ...previous }, { autoplay: true, autoplayChosen: false, repeatMode: "ALL" });
-    assert.equal(queue().autoplay, false);
+    assert.deepEqual({ ...previous }, { autoplay: true, repeatMode: "ALL" });
+    assert.equal(queue().autoplay, true, "autoplay is only read");
+    assert.equal(queue().hasUserChangedDefaultAutoplayMode, false);
     assert.equal(queue().repeatMode, "NONE");
 
-    // Loading a song would turn autoplay back on.
     await loadSession(bridge);
     await settle();
-    assert.equal(queue().autoplay, false);
-
     await bridge.restoreAfterSession(previous);
     assert.equal(queue().autoplay, true);
     assert.equal(queue().hasUserChangedDefaultAutoplayMode, false);
     assert.equal(queue().repeatMode, "ALL");
     assert.deepEqual(operations(events), []);
+    // (Loading a song turns autoplay on by itself: that's the app's doing.)
+    assert.ok(!page.actions.includes("HAS_USER_CHANGED_DEFAULT_AUTOPLAY_MODE"), "Attune didn't mark the setting as chosen");
 }));
 
 test("A repeat press during a session is reported, and the app's own repeat goes off again", () => withAdapter(async ({ bridge, page, events }) => {
@@ -1061,4 +1074,67 @@ test("A player holding another video than the queue item doesn't publish seeks t
     page.setPlayer({ videoId: "other-version" });
     await sleep(7_000);
     assert.deepEqual(operations(events).filter(op => op.type === "playback.seek"), []);
+}));
+
+test("YouTube Music recommends the song's radio for autoplay, without the song itself", () => withAdapter(async ({ bridge, page, events }) => {
+    const queueBefore = JSON.stringify(page.store.getState().queue.items);
+    const tracks = await bridge.recommend({
+        entryId: "seed",
+        track: { title: "Whole Lotta Love", artists: ["Led Zeppelin"], provider: "YoutubeMusic", providerTrackId: "lotta" },
+    });
+    assert.deepEqual(Array.from(tracks, track => [track.title, track.providerTrackId, track.durationMs]), [
+        ["Purple Rain", "purple", 522_000],
+        ["Blinding Lights", "lights", 202_000],
+    ]);
+    assert.ok(page.requests.includes("radio:RDAMVMlotta"));
+    assert.equal(JSON.stringify(page.store.getState().queue.items), queueBefore);
+    assert.equal(events.filter(event => event.type === "Operation").length, 0);
+}));
+
+test("During a session the app's autoplay is only followed: its changes are reported", () => withAdapter(async ({ bridge, page, events }) => {
+    const queue = () => page.store.getState().queue;
+    const changes = () => events.filter(event => event.type === "Autoplay").map(event => ({ ...event.data }));
+    await bridge.prepareForSession();
+    await loadSession(bridge);
+    await settle();
+
+    page.store.dispatch({ type: "HAS_USER_CHANGED_DEFAULT_AUTOPLAY_MODE", payload: true });
+    page.store.dispatch({ type: "SET_AUTOPLAY_ENABLED", payload: false });
+    await settle();
+    assert.deepEqual(changes(), [{ enabled: false }]);
+    assert.equal(queue().autoplay, false, "the user's choice stays");
+
+    page.store.dispatch({ type: "SET_AUTOPLAY_ENABLED", payload: true });
+    await settle();
+    assert.deepEqual(changes(), [{ enabled: false }, { enabled: true }]);
+}));
+
+test("The app's own autoplay song after the session's last is paused and not shared", () => withAdapter(async ({ bridge, page, events }) => {
+    await bridge.prepareForSession();
+    await loadSession(bridge, ["a"]);
+    await settle();
+    page.userSeeks(178_000);
+    await settle();
+    events.length = 0;
+    page.calls.length = 0;
+
+    // With autoplay on, the app moves on to a song from its autoplay list.
+    page.userQueues("b");
+    page.songEnds();
+    await settle();
+    assert.equal(events.filter(event => event.type === "OwnAutoplay").length, 1);
+    assert.deepEqual(operations(events), [], "nothing reaches the session");
+    assert.ok(page.calls.includes("pause"), "paused");
+}));
+
+test("Switching autoplay in Attune does what the app's own toggle does", () => withAdapter(async ({ bridge, page, events }) => {
+    const queue = () => page.store.getState().queue;
+    await bridge.prepareForSession();
+    await loadSession(bridge);
+    await settle();
+    await bridge.setAutoplay(false);
+    await settle();
+    assert.equal(queue().autoplay, false);
+    assert.equal(queue().hasUserChangedDefaultAutoplayMode, true, "chosen, so starting a song keeps it");
+    assert.deepEqual(events.filter(event => event.type === "Autoplay").map(event => ({ ...event.data })), [{ enabled: false }]);
 }));

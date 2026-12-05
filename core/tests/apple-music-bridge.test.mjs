@@ -100,6 +100,13 @@ function createMusicKit() {
             if (index < this.position) this.position -= 1;
             emit("queueItemsDidChange", this.items);
         }
+        /** MusicKit's autoplay: its songs go after the queue, marked (verified live). */
+        appendAutoplay(ids) {
+            const items = ids.map(makeItem);
+            this.items.push(...items);
+            this._queueItems.push(...items.map(item => ({ isAutoplay: true, item })));
+            emit("queueItemsDidChange", this.items);
+        }
         insert(index, ids) {
             const items = ids.map(makeItem);
             this.items.splice(index, 0, ...items);
@@ -312,6 +319,11 @@ function createMusicKit() {
             music.shuffleMode = 1;
             emit("shuffleModeDidChange", {});
             emit("queueItemsDidChange", music.queue.items);
+        },
+        /** The user switches autoplay on or off. */
+        userSetsAutoplay(on) {
+            music.autoplayEnabled = on;
+            emit("autoplayEnabledDidChange", { autoplayEnabled: on });
         },
         /** The user presses repeat (MusicKit: 1 one, 2 all). */
         userRepeats(mode = 2) {
@@ -604,7 +616,7 @@ test("With a session's settings a song end is an advance, and they are put back"
     const previous = await bridge.prepareForSession();
     assert.deepEqual({ ...previous }, { autoplay: true, repeatMode: 0, shuffleMode: 0, continuous: false });
     assert.equal(page.music.continuous, true, "signed out, MusicKit stops after every song");
-    assert.equal(page.music.autoplayEnabled, false);
+    assert.equal(page.music.autoplayEnabled, true, "autoplay is only read");
 
     await loadSession(bridge, ["a", "b"]);
     await settle();
@@ -667,3 +679,80 @@ test("Holds and waits follow the page, also while its timers run once a second",
     assert.ok(Math.abs(state.playback.positionMs - 20_000) <= 1_000, `at ${state.playback.positionMs}`);
     assert.ok(Date.now() - startedAt < 8_000, `took ${Date.now() - startedAt} ms`);
 }, { pageSetTimeout: backgroundSetTimeout }));
+
+test("During a session MusicKit's autoplay is only followed: its changes are reported", () => withAdapter(async ({ bridge, page, events }) => {
+    const changes = () => events.filter(event => event.type === "Autoplay").map(event => ({ ...event.data }));
+    await bridge.prepareForSession();
+    await loadSession(bridge, ["a", "b"]);
+    await settle();
+    assert.equal(page.music.autoplayEnabled, true);
+
+    page.userSetsAutoplay(false);
+    await settle();
+    page.userSetsAutoplay(true);
+    await settle();
+    assert.deepEqual(changes(), [{ enabled: false }, { enabled: true }]);
+    assert.equal(page.music.autoplayEnabled, true, "the user's choice stays");
+}));
+
+test("MusicKit's own autoplay song after the session's last is paused and not shared", () => withAdapter(async ({ bridge, page, events }) => {
+    await bridge.prepareForSession();
+    await loadSession(bridge, ["a"]);
+    await settle();
+    page.music.queue.appendAutoplay(["c"]);
+    await settle();
+    assert.deepEqual(entryIds(bridge.getState()), ["session-a"], "autoplay songs aren't the session's");
+    events.length = 0;
+
+    page.songEnds();
+    await settle();
+    assert.equal(events.filter(event => event.type === "OwnAutoplay").length, 1);
+    assert.deepEqual(operations(events), [], "nothing reaches the session");
+    assert.notEqual(page.music.playbackState, 2, "paused");
+}));
+
+test("Apple Music recommends its autoplay station for a song, without the song itself or touching the queue", () => withAdapter(page => {
+    // Verified live (signed in): MusicKit's own autoplay station, as the app
+    // uses it after the queue's last song.
+    page.music.isAuthorized = true;
+    page.music.services = {
+        itemLoader: {
+            async createAutoplayStation(seeds, options) {
+                page.calls.push({ createAutoplayStation: seeds.map(seed => ({ ...seed })), options });
+                return { station: { id: `ra.cp-${seeds[0].id}` } };
+            },
+            async loadStationNextTracks(station, { limit }) {
+                page.calls.push({ loadStationNextTracks: station.id, limit });
+                return ["a", "b", "c"].map(catalogSong);
+            },
+        },
+    };
+}, async ({ bridge, page, events }) => {
+    const before = Array.from(page.music.queue.items, item => item.id);
+    page.calls.length = 0;
+    const tracks = await bridge.recommend(entry("seed", "a"));
+    assert.deepEqual(Array.from(tracks, track => [track.title, track.isrc, track.durationMs]), [
+        ["Song B", "BBB000000001", 245_000],
+        ["Song C", "CCC000000001", 180_000],
+    ]);
+    const asked = page.calls.filter(call => call.createAutoplayStation || call.loadStationNextTracks);
+    assert.deepEqual(JSON.parse(JSON.stringify(asked)), [
+        { createAutoplayStation: [{ id: "a", kind: "song" }], options: {} },
+        { loadStationNextTracks: "ra.cp-a", limit: 10 },
+    ]);
+    assert.deepEqual(Array.from(page.music.queue.items, item => item.id), before, "the queue is untouched");
+    await settle();
+    assert.deepEqual(operations(events), []);
+}));
+
+test("Apple Music has no recommendations while signed out", () => withAdapter(async ({ bridge }) => {
+    assert.deepEqual(Array.from(await bridge.recommend(entry("seed", "a"))), []);
+}));
+
+test("Switching autoplay in Attune switches MusicKit's own", () => withAdapter(async ({ bridge, page }) => {
+    await bridge.prepareForSession();
+    await bridge.setAutoplay(false);
+    assert.equal(page.music.autoplayEnabled, false);
+    await bridge.setAutoplay(true);
+    assert.equal(page.music.autoplayEnabled, true);
+}));

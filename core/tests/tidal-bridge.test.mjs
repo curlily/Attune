@@ -158,6 +158,11 @@ function createStore() {
     const openApi = {
         reducerPath: "tidalOpenPlatformApi",
         endpoints: {
+            getTracksByIdRelationshipsRadio: {
+                initiate: args => async () => ({
+                    data: { data: [{ id: `mix-of-${args.id}`, type: "playlists" }] },
+                }),
+            },
             getTracks: {
                 initiate: args => async () => {
                     const isrcs = args.filter?.isrc ?? [];
@@ -283,6 +288,13 @@ function createStore() {
             } else if (type === "playbackControls/TIME_UPDATE") {
                 state.playbackControls.latestCurrentTime = payload;
                 state.playbackControls.latestCurrentTimeSyncTimestamp = Date.now();
+            } else if (type === "mix/LOAD_TRACK_LIST_FOR_MIX_ID") {
+                // A song's radio starts with the song itself (verified live).
+                const seed = payload.mixId.replace("mix-of-", "");
+                const items = [seed, ...["202", "303"].filter(id => id !== seed)];
+                setTimeout(() => update(s => {
+                    s.content.trackLists[`mixes/${payload.mixId}`] = { sorted: { defaultSort: { items } } };
+                }), 10);
             } else if (type === "content/LOAD_SINGLE_MEDIA_ITEM") {
                 const item = CATALOG[payload.id];
                 if (item) setTimeout(() => update(s => { s.content.mediaItems[payload.id] = item; }), 10);
@@ -936,7 +948,7 @@ test("TIDAL settles after attaching: waits for its restore, then stays paused", 
     assert.deepEqual(operations(events), [], "restore, resume and pause are not the user's doing");
 });
 
-test("TIDAL turns off shuffle, repeat and autoplay for a session and puts them back", async () => {
+test("TIDAL turns off shuffle and repeat for a session and puts them back, and leaves autoplay alone", async () => {
     const { bridge, store, events } = await loadAdapter();
     const queue = () => store.getState().playQueue;
     store.dispatch({ type: "playQueue/ENABLE_SHUFFLE_MODE" });
@@ -949,7 +961,7 @@ test("TIDAL turns off shuffle, repeat and autoplay for a session and puts them b
     assert.deepEqual(JSON.parse(JSON.stringify(previous)), { shuffle: true, repeatMode: 2, autoPlay: true });
     assert.equal(queue().shuffleModeEnabled, false);
     assert.equal(queue().repeatMode, 0);
-    assert.equal(store.getState().settings.autoPlay, false);
+    assert.equal(store.getState().settings.autoPlay, true, "autoplay is only read");
     assert.deepEqual(queue().elements.map(e => e.uid), order, "turning shuffle off keeps the order");
 
     await bridge.restoreAfterSession(previous);
@@ -1141,4 +1153,82 @@ test("Clicking another song in TIDAL starts it at 0, not where the old start tim
     const playback = bridge.getState().playback;
     const position = playback.positionMs + (Date.now() - playback.positionCapturedAtMs);
     assert.ok(position < 1_500, `the clicked song reads ${position} ms in`);
+});
+
+test("TIDAL recommends its track radio for autoplay, without the song itself or touching the queue", async () => {
+    const { bridge, store, events } = await loadAdapter();
+    const queueBefore = JSON.stringify(store.getState().playQueue);
+    const tracks = await bridge.recommend({
+        entryId: "seed",
+        track: { title: "Current Track", artists: ["Artist One"], provider: "Tidal", providerTrackId: "101" },
+    });
+    assert.deepEqual(Array.from(tracks, track => [track.title, track.provider, track.providerTrackId]), [
+        ["Repeated Track", "Tidal", "202"],
+        ["Third Track", "Tidal", "303"],
+    ]);
+    assert.equal(tracks[0].durationMs, 200_000);
+    assert.equal(JSON.stringify(store.getState().playQueue), queueBefore);
+    assert.deepEqual(operations(events), []);
+});
+
+test("During a session TIDAL's autoplay is only followed: its changes are reported", async () => {
+    const { bridge, store, events } = await loadAdapter();
+    const changes = () => events.filter(event => event.type === "Autoplay").map(event => ({ ...event.data }));
+    await bridge.prepareForSession();
+    await sleep(STORE_EVENT_SETTLE_MS * 2);
+    assert.equal(store.getState().settings.autoPlay, true);
+
+    store.dispatch({ type: "settings/SET_AUTOPLAY", payload: false });
+    await sleep(STORE_EVENT_SETTLE_MS * 2);
+    store.dispatch({ type: "settings/SET_AUTOPLAY", payload: true });
+    await sleep(STORE_EVENT_SETTLE_MS * 2);
+    assert.deepEqual(changes(), [{ enabled: false }, { enabled: true }]);
+    assert.equal(store.getState().settings.autoPlay, true, "the user's choice stays");
+});
+
+test("TIDAL's own radio after the session's last song is paused and not shared", async () => {
+    const { bridge, store, events } = await loadAdapter();
+    const set = (type, payload) => store.dispatch({ type, payload });
+    await bridge.prepareForSession();
+    // The session's last song, 2 s before its end.
+    set("test/SET_QUEUE", { elements: [{ uid: "last", mediaItemId: "101" }] });
+    set("test/SET_PLAYBACK", { playbackState: "PLAYING", latestCurrentTime: 178, latestCurrentTimeSyncTimestamp: Date.now() });
+    await sleep(STORE_EVENT_SETTLE_MS * 3);
+    events.length = 0;
+
+    // With autoplay on, TIDAL plays the song's radio (`mix/PLAY_MIX`,
+    // which replaces the queue).
+    set("test/SET_QUEUE", { elements: [{ uid: "mix-1", mediaItemId: "202" }] });
+    set("test/SET_PLAYBACK", { playbackState: "PLAYING", latestCurrentTime: 0, latestCurrentTimeSyncTimestamp: Date.now() });
+    await sleep(STORE_EVENT_SETTLE_MS * 3);
+    assert.equal(events.filter(event => event.type === "OwnAutoplay").length, 1);
+    assert.deepEqual(operations(events), [], "nothing reaches the session");
+    assert.notEqual(store.getState().playbackControls.playbackState, "PLAYING", "paused");
+});
+
+test("With autoplay off, a song the user starts after the last one is shared", async () => {
+    const { bridge, store, events } = await loadAdapter();
+    const set = (type, payload) => store.dispatch({ type, payload });
+    set("settings/SET_AUTOPLAY", false);
+    await bridge.prepareForSession();
+    set("test/SET_QUEUE", { elements: [{ uid: "last", mediaItemId: "101" }] });
+    set("test/SET_PLAYBACK", { playbackState: "PLAYING", latestCurrentTime: 178, latestCurrentTimeSyncTimestamp: Date.now() });
+    await sleep(STORE_EVENT_SETTLE_MS * 3);
+    events.length = 0;
+
+    set("test/SET_QUEUE", { elements: [{ uid: "picked", mediaItemId: "202" }] });
+    set("test/SET_PLAYBACK", { playbackState: "PLAYING", latestCurrentTime: 0, latestCurrentTimeSyncTimestamp: Date.now() });
+    await sleep(STORE_EVENT_SETTLE_MS * 3);
+    assert.equal(events.filter(event => event.type === "OwnAutoplay").length, 0);
+    assert.ok(operations(events).length > 0, "the user's pick is shared");
+});
+
+test("Switching autoplay in Attune switches TIDAL's own, and it's reported like a press", async () => {
+    const { bridge, store, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await sleep(STORE_EVENT_SETTLE_MS * 2);
+    await bridge.setAutoplay(false);
+    await sleep(STORE_EVENT_SETTLE_MS * 2);
+    assert.equal(store.getState().settings.autoPlay, false);
+    assert.deepEqual(events.filter(event => event.type === "Autoplay").map(event => ({ ...event.data })), [{ enabled: false }]);
 });

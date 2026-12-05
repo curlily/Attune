@@ -124,6 +124,10 @@ pub struct RuntimeStatus {
     pub others_can_control: bool,
     /// What happens when the current song ends.
     pub repeat: RepeatMode,
+    /// Whether this user's music app has autoplay on (read from the app;
+    /// changed only by the user). The session autoplays while they host
+    /// with it on.
+    pub autoplay: bool,
 }
 
 /// One-off messages for the UI.

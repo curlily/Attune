@@ -40,6 +40,9 @@
     // a 1.2 s window swallowed real song-end advances (verified live). Later
     // echoes match the session and are dropped by the Rust runtime.
     const REMOTE_CHANGE_SUPPRESSION_MS = 300;
+    // How near its end the session's last song must be for a new song to
+    // count as the app's own autoplay (debounced store reads lag a little).
+    const OWN_AUTOPLAY_SLACK_MS = 8_000;
     const SOURCE_CONTEXT = { id: null, type: "UNKNOWN" };
 
     keepRestorePaused();
@@ -1403,10 +1406,10 @@
 
     /**
      * Turn off what a session can't follow: shuffle and repeat (they change
-     * what plays next behind Attune's back) and autoplay (it appends similar
-     * tracks when the queue ends). Returns the user's settings, for
-     * `restoreAfterSession`. Shuffle is turned off without reordering the
-     * queue (TIDAL's own button also unshuffles it).
+     * what plays next behind Attune's back). Returns the user's settings,
+     * for `restoreAfterSession`. Shuffle is turned off without reordering
+     * the queue (TIDAL's own button also unshuffles it). Autoplay is only
+     * read: its songs are caught when they start (`isOwnAutoplay`).
      */
     function prepareForSession() {
         const state = store.getState();
@@ -1418,9 +1421,17 @@
         setRemoteMutationWindow();
         if (previous.shuffle) dispatch("playQueue/DISABLE_SHUFFLE_MODE");
         if (previous.repeatMode !== REPEAT_OFF) dispatch("playQueue/SET_REPEAT_MODE", REPEAT_OFF);
-        if (previous.autoPlay === true) dispatch("settings/SET_AUTOPLAY", false);
+        reportedAutoplay = previous.autoPlay;
         keepNeutral = true;
         return previous;
+    }
+
+    /**
+     * The user switched autoplay in Attune: the same as TIDAL's own switch.
+     * The change is reported back like any other (`Autoplay`).
+     */
+    function setAutoplay(enabled) {
+        dispatch("settings/SET_AUTOPLAY", enabled === true);
     }
 
     /** Put back the settings `prepareForSession` returned. */
@@ -1432,7 +1443,6 @@
         if (Number.isInteger(previous.repeatMode) && previous.repeatMode !== REPEAT_OFF) {
             dispatch("playQueue/SET_REPEAT_MODE", previous.repeatMode);
         }
-        if (previous.autoPlay === true) dispatch("settings/SET_AUTOPLAY", true);
     }
 
     async function applyState(nextState) {
@@ -1761,6 +1771,16 @@
             return;
         }
 
+        if (isOwnAutoplay(before, after, afterReduxState?.settings?.autoPlay === true)) {
+            // TIDAL played its radio of the last song (`mix/PLAY_MIX`, which
+            // replaces the queue). Not the session's: pause it, and let the
+            // runtime put the session's song back.
+            setRemoteMutationWindow();
+            setPlaying(false);
+            sendEvent("OwnAutoplay");
+            return;
+        }
+
         const currentChanged = before.currentEntryId !== after.currentEntryId;
         // Small edits as small operations, as the other adapters do. A
         // replace of the whole queue for every edit in TIDAL (seen live,
@@ -1840,6 +1860,8 @@
 
     // Set while a session runs: TIDAL's own shuffle and repeat stay off.
     let keepNeutral = false;
+    // TIDAL's autoplay setting as last reported to the runtime.
+    let reportedAutoplay = null;
 
     /**
      * The user pressed repeat or shuffle in TIDAL during a session.
@@ -1853,7 +1875,14 @@
      * shuffle what the session writes later.
      */
     function keepShuffleAndRepeatOff(reduxState) {
-        if (!keepNeutral || Date.now() < suppressLocalChangesUntil) return;
+        if (!keepNeutral) return;
+        // Autoplay is the user's: Attune only reports it.
+        const autoPlay = reduxState?.settings?.autoPlay;
+        if (typeof autoPlay === "boolean" && autoPlay !== reportedAutoplay) {
+            reportedAutoplay = autoPlay;
+            sendEvent("Autoplay", { enabled: autoPlay });
+        }
+        if (Date.now() < suppressLocalChangesUntil) return;
         const queue = reduxState?.playQueue;
         const repeatOn = Number.isInteger(queue?.repeatMode) && queue.repeatMode !== REPEAT_OFF;
         const shuffleOn = Boolean(queue?.shuffleModeEnabled);
@@ -1862,6 +1891,72 @@
         setRemoteMutationWindow();
         if (repeatOn) dispatch("playQueue/SET_REPEAT_MODE", REPEAT_OFF);
         if (shuffleOn) dispatch("playQueue/DISABLE_SHUFFLE_MODE");
+    }
+
+    /**
+     * During a session, the app's own autoplay starting a song after the
+     * session's last one: that song had (nearly) ended, autoplay is on, and
+     * a song the session doesn't have is current. TIDAL then plays the last
+     * song's radio (read in its saga `playbackEnded`).
+     */
+    function isOwnAutoplay(before, after, autoplayOn) {
+        if (!keepNeutral || !autoplayOn || before.queue.length !== 1 || !after.currentEntryId) return false;
+        if (before.queue.some(entry => entry.entryId === after.currentEntryId)) return false;
+        const duration = before.queue[0].track?.durationMs;
+        if (!Number.isFinite(duration)) return false;
+        const { positionMs, isPlaying, positionCapturedAtMs } = before.playback;
+        const position = positionMs + (isPlaying ? Math.max(0, Date.now() - positionCapturedAtMs) : 0);
+        return position >= duration - OWN_AUTOPLAY_SLACK_MS;
+    }
+
+    // ---------------------------------------------------------------------
+    // Autoplay: what TIDAL would play after a song
+    // ---------------------------------------------------------------------
+    //
+    // At the end of its queue, with autoplay on, TIDAL plays the last
+    // song's track radio from its second song: the first is the song itself
+    // (read in TIDAL's saga, verified live 2026-12-05). The open API's
+    // `tracks/{id}/relationships/radio` names the radio's mix (255 ms), and
+    // `mix/LOAD_TRACK_LIST_FOR_MIX_ID` loads its songs (99) into
+    // `content.trackLists["mixes/<id>"]` and `content.mediaItems` (510 ms).
+    // Loading a list changes neither the queue nor playback.
+
+    const RECOMMEND_TIMEOUT_MS = 10_000;
+    const MAX_RECOMMENDATIONS = 20;
+
+    function mixItemIds(mixId, state = store.getState()) {
+        const items = state?.content?.trackLists?.[`mixes/${mixId}`]?.sorted?.defaultSort?.items;
+        return Array.isArray(items) && items.length > 0 ? items : null;
+    }
+
+    async function recommend(entry) {
+        const radio = openApi?.endpoints?.getTracksByIdRelationshipsRadio;
+        if (typeof radio?.initiate !== "function") return [];
+        const seed = String(await resolveTrack(entry.track));
+        const result = await store.dispatch(radio.initiate({ id: seed }, { subscribe: false }));
+        if (result?.error) {
+            throw new Error(`TIDAL has no radio for this song: ${JSON.stringify(result.error).slice(0, 200)}`);
+        }
+        const mixId = result?.data?.data?.[0]?.id;
+        if (!mixId) return [];
+        if (!mixItemIds(mixId)) {
+            dispatch("mix/LOAD_TRACK_LIST_FOR_MIX_ID", { mixId });
+            await waitFor(state => mixItemIds(mixId, state) != null, RECOMMEND_TIMEOUT_MS);
+        }
+        const state = store.getState();
+        const tracks = [];
+        for (const id of mixItemIds(mixId, state) ?? []) {
+            if (String(id) === seed) continue;
+            const item = getMediaItem(state, id);
+            if (!item || item.allowStreaming === false || item.streamReady === false) continue;
+            try {
+                tracks.push({ ...toTrackDescriptor(item, id), provider: "Tidal", providerTrackId: String(id) });
+            } catch {
+                continue; // no metadata for it
+            }
+            if (tracks.length >= MAX_RECOMMENDATIONS) break;
+        }
+        return tracks;
     }
 
     // ---------------------------------------------------------------------
@@ -1973,6 +2068,8 @@
         settle: remoteChange(settle),
         prepareForSession: remoteChange(prepareForSession),
         restoreAfterSession: remoteChange(restoreAfterSession),
+        recommend,
+        setAutoplay,
 
         // Existing controller commands. Keeping these avoids breaking the
         // current Tauri UI while the session commands are integrated.

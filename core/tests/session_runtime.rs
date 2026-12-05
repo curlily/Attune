@@ -13,7 +13,7 @@ use std::{
 
 use attune_core::{
     Error, Result,
-    bridge_controller::{ApplyOutcome, BridgeEvent, Interruption},
+    bridge_controller::{ApplyOutcome, AutoplayChange, BridgeEvent, Interruption},
     network::{ReconnectPolicy, SessionClientConfig},
     protocol::{
         ParticipantStatus, QueueEntry, RepeatMode, SessionMusicState, SessionOperation as Op,
@@ -96,6 +96,14 @@ struct FakeProvider {
     service: Mutex<Option<String>>,
     /// Songs that arrived with an ID for this service already: (entry, ID).
     given_ids: Mutex<Vec<(String, String)>>,
+    /// The user had the app's autoplay on before the session.
+    autoplay: AtomicBool,
+    /// What the app's autoplay would play next, best first.
+    recommendations: Mutex<Vec<TrackDescriptor>>,
+    /// Entries `recommend` was asked about, in order.
+    recommended_for: Mutex<Vec<String>>,
+    /// What Attune switched the app's autoplay to, in order.
+    autoplay_set: Mutex<Vec<bool>>,
 }
 
 impl FakeProvider {
@@ -115,7 +123,56 @@ impl FakeProvider {
             hold_stall: AtomicBool::new(false),
             service: Mutex::default(),
             given_ids: Mutex::default(),
+            autoplay: AtomicBool::new(false),
+            recommendations: Mutex::default(),
+            recommended_for: Mutex::default(),
+            autoplay_set: Mutex::default(),
         })
+    }
+
+    /// The user had autoplay on; the app would play `ids`' songs next.
+    fn autoplays(&self, ids: &[&str]) {
+        self.autoplay.store(true, Ordering::SeqCst);
+        *self.recommendations.lock().unwrap() = ids
+            .iter()
+            .map(|id| TrackDescriptor {
+                provider: Some("Fake".to_owned()),
+                provider_track_id: Some(format!("fake:{id}")),
+                ..entry(id).track
+            })
+            .collect();
+    }
+
+    fn titles(&self) -> Vec<String> {
+        self.snapshot()
+            .queue
+            .into_iter()
+            .map(|e| e.track.title)
+            .collect()
+    }
+
+    fn recommended_for(&self) -> Vec<String> {
+        self.recommended_for.lock().unwrap().clone()
+    }
+
+    /// The music app's autoplay plays a song of its own after the queue
+    /// ran out; the adapter paused it and says so.
+    fn own_autoplay(&self) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.queue = vec![entry("o1")];
+            state.current_entry_id = Some("o1".to_owned());
+            state.playback.is_playing = false;
+            state.playback.position_ms = 0;
+        }
+        let _ = self.events.send(BridgeEvent::OwnAutoplay);
+    }
+
+    /// The user switches autoplay on or off in the music app.
+    fn press_autoplay(&self, enabled: bool) {
+        let _ = self
+            .events
+            .send(BridgeEvent::Autoplay(AutoplayChange { enabled }));
     }
 
     /// Act as `service`, its current songs queued from it.
@@ -344,6 +401,9 @@ impl ProviderBridge for FakeProvider {
             .lock()
             .unwrap()
             .push("prepare".to_owned());
+        if self.autoplay.load(Ordering::SeqCst) {
+            return Ok(serde_json::json!({ "shuffle": true, "autoPlay": true }));
+        }
         Ok(serde_json::json!({ "shuffle": true }))
     }
 
@@ -353,6 +413,28 @@ impl ProviderBridge for FakeProvider {
             .unwrap()
             .push(format!("restore {previous}"));
         Ok(())
+    }
+
+    async fn set_autoplay(&self, enabled: bool) -> Result<()> {
+        self.autoplay_set.lock().unwrap().push(enabled);
+        // The app reports its own change back, as the adapters do.
+        let _ = self
+            .events
+            .send(BridgeEvent::Autoplay(AutoplayChange { enabled }));
+        Ok(())
+    }
+
+    async fn recommend(&self, entry: QueueEntry) -> Result<Vec<TrackDescriptor>> {
+        self.recommended_for.lock().unwrap().push(entry.entry_id);
+        // Like the apps' radios: never the song itself.
+        Ok(self
+            .recommendations
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|track| track.title != entry.track.title)
+            .cloned()
+            .collect())
     }
 }
 
@@ -1542,4 +1624,259 @@ async fn songs_one_listener_found_reach_the_next_on_the_same_service() {
             .iter()
             .all(|e| e.track.provider.as_deref() == Some("Tidal"))
     );
+}
+
+// ---------------------------------------------------------------------------
+// Autoplay
+// ---------------------------------------------------------------------------
+
+/// A hosts `[s1, s2]` with autoplay as given; B joins with its own.
+async fn autoplay_session(
+    a_autoplay: Option<&[&str]>,
+    b_autoplay: Option<&[&str]>,
+) -> (
+    TestServer,
+    SessionRuntime,
+    Arc<FakeProvider>,
+    SessionRuntime,
+    Arc<FakeProvider>,
+) {
+    let server = TestServer::start().await;
+    let a_provider = FakeProvider::new(&["s1", "s2"]);
+    if let Some(titles) = a_autoplay {
+        a_provider.autoplays(titles);
+    }
+    let a = SessionRuntime::create(a_provider.clone(), config(&server, "a"))
+        .await
+        .expect("create");
+    let b_provider = FakeProvider::new(&["x1"]);
+    if let Some(titles) = b_autoplay {
+        b_provider.autoplays(titles);
+    }
+    let b = SessionRuntime::join(
+        b_provider.clone(),
+        config(&server, "b"),
+        a.credentials().clone(),
+    )
+    .await
+    .expect("join");
+    eventually("A knows it hosts", || {
+        a.status().host_client_id.as_deref() == Some("a")
+    })
+    .await;
+    (server, a, a_provider, b, b_provider)
+}
+
+#[tokio::test]
+async fn the_hosts_autoplay_adds_a_song_once_the_last_one_starts() {
+    let (_server, _a, a_provider, _b, b_provider) =
+        autoplay_session(Some(&["r1", "r2"]), None).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        a_provider.recommended_for().is_empty(),
+        "a song still follows: nothing to ask yet"
+    );
+
+    a_provider.local(advance("s2"));
+    eventually("everyone has the host's pick after the last song", || {
+        a_provider.titles() == ["Song s2", "Song r1"]
+            && b_provider.titles() == ["Song s2", "Song r1"]
+    })
+    .await;
+    assert_eq!(
+        a_provider.recommended_for(),
+        ["s2"],
+        "asked once, about the last song"
+    );
+    let added = b_provider.snapshot().queue[1].track.clone();
+    assert_eq!(
+        added.provider_track_id.as_deref(),
+        Some("fake:r1"),
+        "the host's app's ID comes along for the same service"
+    );
+
+    // It ends like any queued song: everyone moves on, and the next is
+    // asked for in turn.
+    let r1 = a_provider.ids()[1].clone();
+    a_provider.local(advance(&r1));
+    eventually("the one after that is added too", || {
+        b_provider.titles() == ["Song r1", "Song r2"]
+    })
+    .await;
+    assert_eq!(
+        a_provider.recommended_for(),
+        ["s2"],
+        "the same radio list plays on, as in the app"
+    );
+}
+
+#[tokio::test]
+async fn a_guests_autoplay_does_not_count() {
+    let (_server, _a, a_provider, _b, b_provider) = autoplay_session(None, Some(&["r1"])).await;
+    a_provider.local(advance("s2"));
+    eventually("B on the last song", || {
+        b_provider.current().as_deref() == Some("s2")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        b_provider.recommended_for().is_empty(),
+        "only the host's app is asked"
+    );
+    assert_eq!(b_provider.titles(), ["Song s2"]);
+    assert_eq!(a_provider.titles(), ["Song s2"]);
+}
+
+#[tokio::test]
+async fn the_host_switching_autoplay_in_the_app_takes_effect_at_once() {
+    let (_server, a, a_provider, _b, b_provider) =
+        autoplay_session(Some(&["r1", "r2"]), None).await;
+    assert!(a.status().autoplay, "read from the app");
+    a_provider.local(advance("s2"));
+    eventually("the host's pick is up next", || {
+        b_provider.titles() == ["Song s2", "Song r1"]
+    })
+    .await;
+
+    // Off in the music app: the song autoplay added leaves the queue.
+    a_provider.press_autoplay(false);
+    eventually("the added song is gone for everyone", || {
+        b_provider.titles() == ["Song s2"] && a_provider.titles() == ["Song s2"]
+    })
+    .await;
+    assert!(!a.status().autoplay);
+
+    // On again: the last song's radio is asked for anew.
+    a_provider.press_autoplay(true);
+    eventually("added again", || {
+        b_provider.titles() == ["Song s2", "Song r1"]
+    })
+    .await;
+    assert_eq!(a_provider.recommended_for(), ["s2", "s2"]);
+
+    // Attune never wrote the setting, so there's nothing of it to put back:
+    // the adapters' restore leaves autoplay alone.
+    a.leave().await.expect("leave");
+    assert_eq!(
+        settings_log(&a_provider),
+        ["prepare", r#"restore {"autoPlay":true,"shuffle":true}"#]
+    );
+}
+
+#[tokio::test]
+async fn switching_autoplay_in_attune_switches_the_apps_own() {
+    let (_server, a, a_provider, _b, b_provider) =
+        autoplay_session(Some(&["r1", "r2"]), None).await;
+    a_provider.local(advance("s2"));
+    eventually("the host's pick is up next", || {
+        b_provider.titles() == ["Song s2", "Song r1"]
+    })
+    .await;
+    assert!(
+        a_provider.autoplay_set.lock().unwrap().is_empty(),
+        "nothing changed without a click"
+    );
+
+    a.set_autoplay(false).await.expect("autoplay off");
+    assert!(!a.status().autoplay);
+    eventually("the added song is gone", || {
+        b_provider.titles() == ["Song s2"]
+    })
+    .await;
+
+    a.set_autoplay(true).await.expect("autoplay on");
+    eventually("added again", || {
+        b_provider.titles() == ["Song s2", "Song r1"]
+    })
+    .await;
+    assert_eq!(*a_provider.autoplay_set.lock().unwrap(), [false, true]);
+    assert_eq!(
+        a_provider.recommended_for(),
+        ["s2", "s2"],
+        "the echo asks nothing more"
+    );
+}
+
+#[tokio::test]
+async fn a_listeners_own_autoplay_song_gives_way_to_the_sessions_ended_song() {
+    let (server, a, a_provider, b, b_provider) = autoplay_session(None, Some(&["r1"])).await;
+    let session_id = a.credentials().code.clone();
+    assert!(b.status().autoplay, "the listener's setting is read");
+    a_provider.local(advance("s2"));
+    eventually("B on the last song", || {
+        b_provider.current().as_deref() == Some("s2")
+    })
+    .await;
+    a_provider.local(Op::PlaybackSeek {
+        entry_id: "s2".to_owned(),
+        position_ms: 199_000,
+    });
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+
+    // B's app plays a song of its own once the last one ends.
+    b_provider.own_autoplay();
+    eventually("B is back on the session's song, paused", || {
+        b_provider.current().as_deref() == Some("s2") && !b_provider.playing()
+    })
+    .await;
+    eventually("the session is paused at its end", || {
+        !server.session_state(&session_id).playback.is_playing
+    })
+    .await;
+    assert!(
+        b_provider.recommended_for().is_empty(),
+        "only the host's app is asked"
+    );
+    assert_eq!(server.session_state(&session_id).queue.len(), 1);
+}
+
+#[tokio::test]
+async fn autoplay_waits_while_the_last_song_repeats() {
+    let (_server, a, a_provider, _b, b_provider) = autoplay_session(Some(&["r1"]), None).await;
+    a.edit_queue(QueueEdit::Repeat(RepeatMode::One))
+        .await
+        .expect("repeat");
+    a_provider.local(advance("s2"));
+    eventually("B on the last song", || {
+        b_provider.current().as_deref() == Some("s2")
+    })
+    .await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        a_provider.recommended_for().is_empty(),
+        "a repeated song never ends"
+    );
+
+    a.edit_queue(QueueEdit::Repeat(RepeatMode::Off))
+        .await
+        .expect("repeat off");
+    eventually("added once repeat is off", || {
+        b_provider.titles() == ["Song s2", "Song r1"]
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_session_that_already_ran_out_moves_on_to_the_autoplay_song() {
+    // The host starts hosting with the last song over: paused at its end,
+    // as the apps leave it when the queue runs out.
+    let server = TestServer::start().await;
+    let a_provider = FakeProvider::new(&["s1"]);
+    a_provider.autoplays(&["r1"]);
+    {
+        let mut state = a_provider.state.lock().unwrap();
+        state.playback.is_playing = false;
+        state.playback.position_ms = 199_000;
+    }
+    let a = SessionRuntime::create(a_provider.clone(), config(&server, "a"))
+        .await
+        .expect("create");
+    eventually("moved on to the added song, playing", || {
+        a_provider.titles() == ["Song r1"] && a_provider.playing()
+    })
+    .await;
+    let session_id = a.credentials().code.clone();
+    let state = server.session_state(&session_id);
+    assert_eq!(state.queue.len(), 1);
+    assert!(state.playback.is_playing);
 }

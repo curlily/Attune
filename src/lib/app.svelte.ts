@@ -149,6 +149,11 @@ class App {
     return !!this.status && this.status.hostClientId === this.status.clientId;
   }
 
+  /** Whether your music app's autoplay is the one that adds songs: you host, or nobody does. */
+  get autoplayCounts(): boolean {
+    return !this.status || this.status.hostClientId === null || this.isHost;
+  }
+
   /** The host's display name, if known. */
   get hostName(): string | null {
     const host = this.status?.hostClientId;

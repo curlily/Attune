@@ -8,7 +8,7 @@ use tokio::sync::broadcast;
 use crate::{
     Result,
     bridge_controller::{ApplyOutcome, BridgeController, BridgeEvent},
-    protocol::{QueueEntry, SessionMusicState, SessionOperation, SessionSnapshot},
+    protocol::{QueueEntry, SessionMusicState, SessionOperation, SessionSnapshot, TrackDescriptor},
 };
 
 /// A connected music provider, seen through the shared session protocol.
@@ -51,9 +51,11 @@ pub trait ProviderBridge: Send + Sync + 'static {
         async { Ok(ApplyOutcome::default()) }
     }
 
-    /// Switch off provider features a session can't follow (shuffle, repeat,
-    /// autoplay) and return the user's settings, for
-    /// [`ProviderBridge::restore_after_session`].
+    /// Switch off provider features a session can't follow (shuffle,
+    /// repeat) and return the user's settings, for
+    /// [`ProviderBridge::restore_after_session`]. Autoplay is only read
+    /// (`autoplay` / `autoPlay`), never changed; its changes come as
+    /// [`BridgeEvent::Autoplay`].
     fn prepare_for_session(&self) -> impl Future<Output = Result<Value>> + Send {
         async { Ok(Value::Null) }
     }
@@ -62,6 +64,25 @@ pub trait ProviderBridge: Send + Sync + 'static {
     fn restore_after_session(&self, previous: &Value) -> impl Future<Output = Result<()>> + Send {
         let _ = previous;
         async { Ok(()) }
+    }
+
+    /// Switch the music app's own autoplay, as the user asked in Attune
+    /// (the same as its own switch). The change comes back as
+    /// [`BridgeEvent::Autoplay`] like the user's presses in the app.
+    fn set_autoplay(&self, enabled: bool) -> impl Future<Output = Result<()>> + Send {
+        let _ = enabled;
+        async { Ok(()) }
+    }
+
+    /// What the music app's own autoplay would play after `entry`'s song,
+    /// best first, each with this service's ID for it. Empty when the
+    /// provider can't tell.
+    fn recommend(
+        &self,
+        entry: QueueEntry,
+    ) -> impl Future<Output = Result<Vec<TrackDescriptor>>> + Send {
+        let _ = entry;
+        async { Ok(Vec::new()) }
     }
 }
 
@@ -98,5 +119,13 @@ impl ProviderBridge for BridgeController {
 
     fn restore_after_session(&self, previous: &Value) -> impl Future<Output = Result<()>> + Send {
         BridgeController::restore_after_session(self, previous)
+    }
+
+    async fn set_autoplay(&self, enabled: bool) -> Result<()> {
+        BridgeController::set_autoplay(self, enabled).await
+    }
+
+    async fn recommend(&self, entry: QueueEntry) -> Result<Vec<TrackDescriptor>> {
+        BridgeController::recommend(self, &entry).await
     }
 }

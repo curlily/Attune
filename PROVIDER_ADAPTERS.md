@@ -201,6 +201,14 @@ The adapter was injected into the running app and driven directly, not through
   - **Persistence:** all of them are saved by TIDAL (`LOAD_PLAYER_SETTINGS_FROM_LOCAL_STORAGE_SUCCESS`).
 - End of the queue (from the saga): with autoplay on, TIDAL starts a radio of the last
   track; otherwise it pauses.
+- **Track radio, as autoplay plays it** (read in the saga `playbackEnded`, run in the app
+  2026-12-05): `tracks/{id}/mix` (v1) or the open API's
+  `tracks/{id}/relationships/radio` (`getTracksByIdRelationshipsRadio`, 255 ms) names the
+  song's `TRACK_MIX`; autoplay dispatches `mix/PLAY_MIX` with `fromIndex: 1`. Its songs come
+  with `mix/LOAD_TRACK_LIST_FOR_MIX_ID { mixId }` into `content.trackLists["mixes/<id>"]` and
+  `content.mediaItems` (99 songs, 510 ms), **the first being the song itself**. Loading the
+  list changes neither the queue nor playback. The adapter's `recommend` uses this (see
+  "Autoplay" in BRIDGE_ARCHITECTURE.md).
 - Covers: `mediaItem.album.cover` is a UUID; the image is `https://resources.tidal.com/images/<uuid with / for ->/320x320.jpg`. Assumed from the API format, and it showed correctly in the app.
 - An inactive subscription plays only 30-second previews, which limits testing positions past 30 s.
 
@@ -282,7 +290,7 @@ The adapter was injected into the running app and driven directly, not through
 5. **Local-change suppression is still partly time-based** (300 ms after a remote
    change, and while holding a loaded track). A real user action inside that window
    is lost.
-6. **Autoplay, shuffle and repeat during a jam.** They're turned off for the length of a jam (see 5.9). A repeat press is reported as `playback.setRepeat` (the runtime toggles the session's repeat) and TIDAL's own repeat is set back to `REPEAT_OFF`. TIDAL's shuffle button (`…_AND_SHUFFLE_ITEMS`) reorders the queue in the same action, so the new order is shared like any queue edit; then only the flag is cleared (`DISABLE_SHUFFLE_MODE`, keeps the order). Verified live (2026-11-14): the footer's shuffle button reordered the queue, the new order reached three other clients, and `aria-checked` was back to `false`.
+6. **Autoplay, shuffle and repeat during a jam.** Shuffle and repeat are turned off for the length of a jam (see 5.9). Autoplay is left alone: changes of `settings.autoPlay` are reported as `Autoplay`, and when TIDAL plays the last song's radio (`mix/PLAY_MIX` replaces the queue) the adapter pauses it and sends `OwnAutoplay` (mocked; recognised by the session's last song having nearly ended, autoplay on, and a song the session doesn't have now current). A repeat press is reported as `playback.setRepeat` (the runtime toggles the session's repeat) and TIDAL's own repeat is set back to `REPEAT_OFF`. TIDAL's shuffle button (`…_AND_SHUFFLE_ITEMS`) reorders the queue in the same action, so the new order is shared like any queue edit; then only the flag is cleared (`DISABLE_SHUFFLE_MODE`, keeps the order). Verified live (2026-11-14): the footer's shuffle button reordered the queue, the new order reached three other clients, and `aria-checked` was back to `false`.
 7. **Casting and the cloud queue:** writes are refused while casting; `cloudV2`
    (server queue) is untested and RESET is not synced to the server there.
 8. **Not done yet:** the `live_session` example and a two-person jam with the reworked
@@ -335,8 +343,32 @@ reading its code and recording its events. Not yet run through `SessionRuntime`
 
 **Shuffle, repeat, autoplay**
 - State: `shuffle`, `repeat` (0 off, 1 context, 2 track). Actions: `setShuffle(bool)`, `setRepeat(n)`.
-- Autoplay: `SettingsAPI.autoPlay.getValue()` / `setValue(bool)`. After switching it off, the recommendations leave the queue within about a second.
+- Autoplay: `SettingsAPI.autoPlay.getValue()` / `setValue(bool)`. After switching it off, the recommendations leave the queue within about a second. Attune only reads it.
+- **Its songs at the end of the queue** (verified live 2026-12-05, 1.3.8): with autoplay on,
+  `nextItems` lists 50 `provider: "autoplay"` items behind the last song, and when it ends
+  the next one becomes `state.item` with `provider: "autoplay"` (the context stays the old
+  one). The adapter pauses such an item once and sends `OwnAutoplay`; injected live, it
+  paused Spotify's pick 0.9 s after it started and reported no operation.
 - Spotify refuses to change shuffle and repeat while it plays recommendations (`restrictions.disallowTogglingShuffleReasons: ["autoplay"]`).
+- **Song radio for `recommend`** (verified live 2026-12-05, 1.3.8): autoplay itself runs in
+  the native player. The `Transport` service's `request(url, { method, responseType: "json" })`
+  signs requests whose URL starts with `@webgate/` (expanded to the app's spclient host);
+  the same URL with the host written out goes unsigned and gets 401.
+  `@webgate/radio-apollo/v3/stations/<track URI>?count=10&autoplay=true` answers in 300 ms
+  with songs (not the seed): URI, title, main artist, album and art, **no length and no other
+  artists**. `@webgate/inspiredby-mix/v2/seed_to_playlist/<URI>` names the "song radio"
+  playlist instead. The Web API (`@webapi/v1/tracks`), which has lengths and ISRCs, answered
+  429 (rate-limited for the app). The session plays the list in order, so the adapter looks
+  every song up with its search (same URI, four at a time) for its length; a song the search
+  doesn't list keeps its place without one. Mocked; with six songs looked up, `recommend`
+  took 1.9 s live.
+- **Following the autoplay switch** (verified live 2026-12-05, 1.3.8):
+  `SettingsAPI.autoPlay.subValue(callback)` calls back with each new value and returns a
+  function that ends the subscription. There's no call on subscribing, and each one comes
+  **0.2–1.3 s late**, so a callback can be for a value Attune has since replaced: the adapter
+  only counts it as the user's press when `getValue()` still says the same.
+- The main code is in a V8 snapshot (`xpui-snapshot.js` is 11 KB), so a bundle search only
+  covers the lazily loaded chunks; live objects are the way in.
 - Shuffle is remembered per playlist: playing a playlist turns its shuffle setting on.
 - Repeat-context fills the upcoming list up to 50 by repeating the playlist.
 
@@ -400,7 +432,7 @@ went both ways without echoes; YouTube Music trailed by 0.1–1.2 s.
 4. **Changes from another device** (Spotify Connect) haven't been tested.
 5. **Starting a jam from a playlist** publishes the window of upcoming playlist tracks Spotify shows (about 15–50). As it moves on and shows more, those are published as inserts. Not tested with a session server.
 6. **The local-change suppression is still partly time-based:** 300 ms after a remote change, though the change itself is now waited for. A user action in that window is lost.
-7. **Shuffle and repeat during a jam.** A repeat press is reported as `playback.setRepeat` and `setRepeat(0)` puts Spotify's back. For shuffle the adapter waits 600 ms (Spotify shows the shuffled order a moment after the flag), shares the order, then calls `setShuffle(false)`; Spotify then puts its old order back, so the shuffled order is written again with `writeUpcoming`. **Verified live (2026-11-14): Spotify's shuffle never reorders queued songs**, only a playlist or album it plays, and a session's songs are queued items. So when a press produced no queue change (none shared within ~600 ms of it), the adapter shuffles the upcoming songs itself, loads them through its own `queue.replace` and shares that replace; the button reads "Enable Shuffle" again. Repeat presses were reported and undone live. Autoplay changes are still not detected.
+7. **Shuffle and repeat during a jam.** A repeat press is reported as `playback.setRepeat` and `setRepeat(0)` puts Spotify's back. For shuffle the adapter waits 600 ms (Spotify shows the shuffled order a moment after the flag), shares the order, then calls `setShuffle(false)`; Spotify then puts its old order back, so the shuffled order is written again with `writeUpcoming`. **Verified live (2026-11-14): Spotify's shuffle never reorders queued songs**, only a playlist or album it plays, and a session's songs are queued items. So when a press produced no queue change (none shared within ~600 ms of it), the adapter shuffles the upcoming songs itself, loads them through its own `queue.replace` and shares that replace; the button reads "Enable Shuffle" again. Repeat presses were reported and undone live. Autoplay is only followed, with `subValue` (see "Shuffle, repeat, autoplay").
 8. **80-song queue limit** (verified live 2026-11-14): Spotify keeps at most 80 queued songs. A write of 91 showed 80 and timed out ("Spotify did not show the new queue"), putting the session in Error. The adapter now writes 80 and keeps the rest in `overflow`, reports them as part of its queue (so the runtime doesn't see songs missing), and refills from it once fewer than 60 are left. Live: a 92-song session loaded in step.
 9a. **A playlist runs on past the session's queue** (verified live 2026-11-18): after
    Spotify's own "Add to queue" with a long playlist, Spotify showed 80 of it and one more
@@ -556,10 +588,18 @@ Signing in is optional: the page also plays signed out. The launch command is
 **Autoplay, repeat, shuffle**
 - Autoplay: `SET_AUTOPLAY_ENABLED bool`. Repeat: `SET_REPEAT mode`. Both are saved by the app.
 - **Starting a song turns autoplay back on**, unless `hasUserChangedDefaultAutoplayMode`
-  is set (`HAS_USER_CHANGED_DEFAULT_AUTOPLAY_MODE`, what the app's own toggle does). The
-  adapter sets it for a session, switches autoplay off again should it come back, and
-  restores both afterwards.
+  is set (`HAS_USER_CHANGED_DEFAULT_AUTOPLAY_MODE`, what the app's own toggle does). Attune
+  leaves both alone and reports each change of `autoplay` as `Autoplay`, the app's own
+  included. When the app moves on to an autoplay song after the session's last one, the
+  adapter pauses it and sends `OwnAutoplay` (mocked: not seen live, the hidden window
+  wouldn't load audio on 2026-12-05; recognised by the session's last song having nearly
+  ended, autoplay on, and a song the session doesn't have now current).
 - With autoplay off the autoplay list is still fetched (49 items) but not played.
+- **A song's radio for `recommend`** (verified live 2026-12-05, signed out): `network.fetch("/next",
+  { videoId, playlistId: "RDAMVM" + videoId, isAudioOnly: true })`, as "Start radio" asks.
+  Its queue items (the same renderers as the queue's, nested deep in the watch page's tabs)
+  start with the song itself; 20 more songs with lengths in 1.4 s. If it fails, the store's
+  `automixItems` are used (they follow the app's own queue, not necessarily the song).
 - Shuffle is a one-time reordering of the queue, not a mode. Nothing to switch off.
 
 **Search**
@@ -797,6 +837,17 @@ positions are preview positions. Everything below was verified with previews.
 3. **Shuffle** (verified live 2026-11-14): `shuffleMode = 1` reorders everything after the current song in `queue.items` (the current song stays), and `shuffleMode = 0` **puts the old order back**. During a jam the adapter waits 600 ms, shares the shuffled order, switches the mode off and writes the shuffled order back with `writeUpcoming` (the current song plays on). Mocked; not yet seen in a jam, as the test account only plays previews (see 4). A repeat press (`repeatModeDidChange`) is reported as `playback.setRepeat` and `repeatMode` is set back to 0.
 4. **Previews are an interruption** (2026-11-14): signed out (`isAuthorized: false`) or with `previewOnly`, or when the audio is an `AudioPreview` clip, the adapter reports `Interruption { active, reason: "preview" }` before reporting anything else, so a preview ending (90 s in) can't look like the song ending and move everyone on. The runtime steps out with a notice and rejoins once full songs play (`authorizationStatusDidChange` triggers a check). Verified live: the first report came during `prepareForSession`, before the runtime listened, and was lost; it's now sent again after each remote change while previews last.
 4. **Library songs** (`i.` IDs, uploads) and music videos in the queue weren't tested.
+6. **Autoplay** (verified live 2026-12-05, signed in, storefront `de`): MusicKit's own
+   autoplay goes through `music.services.itemLoader`. `createAutoplayStation([{ id, kind:
+   "song" }], {})` resolves to `{ station }` (`ra.cp-<id>`, 670 ms; `POST
+   /v1/me/stations/continuous`), and `loadStationNextTracks(station, { limit: 10 })` to ten
+   media items with ISRCs and lengths (700 ms; `POST /v1/me/stations/next-tracks/<id>`).
+   Neither touches the queue. `recommend` uses them (mocked; the calls were made by hand in
+   the page) and returns `[]` signed out. The switch is `autoplayEnabled`, and
+   `autoplayEnabledDidChange` reports a change, which the adapter only reports. **With
+   autoplay on, MusicKit appends its songs to the queue straight away** (ten, each
+   `isAutoplay: true` in `queue._queueItems`; verified live). They're not the session's;
+   should one start, the adapter pauses it and sends `OwnAutoplay` (mocked).
 5. **Storefronts**: lookups use the page's storefront; a song missing there is unavailable.
 6. **Local-change suppression is partly time-based** (300 ms after a remote change).
 7. **Not done yet:** a session with TIDAL or Spotify, and connecting from the running app.
@@ -965,7 +1016,7 @@ and mock-tested.
 8. **Drift measurement (phase 7d).** Measuring each client's real position against the session shows timing problems (load delays, lost seeks) as numbers, not anecdotes.
 9. **A neutral state.** Proposed by the user; **done for TIDAL and Spotify**. Adapter contract:
     - **`settle({pause})`** runs right after attaching. It waits until the app has finished restoring itself (queue and play state unchanged for 1 s, or 3 s while empty, at most 8 s), then pauses and holds the pause for 1.5 s, which catches a late auto-resume. The queue is kept. `BridgeController::initialise` calls it.
-    - **`prepareForSession()`** runs when entering a jam. It turns off shuffle (without reordering), repeat and autoplay, and returns the user's values.
+    - **`prepareForSession()`** runs when entering a jam. It turns off shuffle (without reordering) and repeat, and returns the user's values. Autoplay is only read (2026-12-05: the user didn't want Attune changing it; catching the apps' own autoplay songs made switching it off unnecessary). The runtime reads `autoplay` / `autoPlay` as the user's setting (see "Autoplay" in BRIDGE_ARCHITECTURE.md).
     - **`restoreAfterSession(previous)`** puts them back on every way out. Leaving, quitting Attune (Tauri's exit event, at most 3 s) and a failed create or join were verified live or in tests; the runtime does this in `prepare`/`restore`.
     - **Left out: clearing the queue.** "Start a jam with your current queue" needs it, joining replaces it anyway, and TIDAL can't safely unload the current track (TIDAL problem 4).
     - **Caveats:**

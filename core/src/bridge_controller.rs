@@ -36,7 +36,7 @@ use tracing::{debug, error, info, warn};
 
 use crate::{
     Error, Result,
-    protocol::{QueueEntry, SessionMusicState, SessionOperation, SessionSnapshot},
+    protocol::{QueueEntry, SessionMusicState, SessionOperation, SessionSnapshot, TrackDescriptor},
     structs::{BrowserPage, PlayState, ProviderConfig, QueueState, Track},
 };
 
@@ -63,6 +63,12 @@ pub enum BridgeEvent {
     Operation(SessionOperation),
     /// The provider can't follow the session for a while, or can again.
     Interruption(Interruption),
+    /// The music app's autoplay setting changed during a session (the
+    /// user's doing: Attune never changes it).
+    Autoplay(AutoplayChange),
+    /// The music app's own autoplay played a song of its own after the
+    /// session's last one. The adapter paused it and reported nothing else.
+    OwnAutoplay,
     Error(String),
     /// Attune lost the music client: it was closed, or restarted without the
     /// debug port. Sent once; every later call fails with
@@ -78,6 +84,11 @@ pub struct Interruption {
     pub active: bool,
     #[serde(default)]
     pub reason: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct AutoplayChange {
+    pub enabled: bool,
 }
 
 pub struct BridgeController {
@@ -727,6 +738,21 @@ impl BridgeController {
     /// Reports the entries the provider can't find.
     pub async fn prefetch(&self, entries: &[QueueEntry]) -> Result<ApplyOutcome> {
         self.call_protocol_value("prefetch", &[serde_json::to_value(entries)?])
+            .await
+    }
+
+    /// Switch the music app's autoplay, as the user asked in Attune (see the
+    /// adapters' `setAutoplay`).
+    pub async fn set_autoplay(&self, enabled: bool) -> Result<()> {
+        self.call_protocol("setAutoplay", &[json!(enabled)])
+            .await
+            .map(drop)
+    }
+
+    /// What the music app's autoplay would play after this entry's song
+    /// (see the adapters' `recommend`), best first.
+    pub async fn recommend(&self, entry: &QueueEntry) -> Result<Vec<TrackDescriptor>> {
+        self.call_protocol_value("recommend", &[serde_json::to_value(entry)?])
             .await
     }
 

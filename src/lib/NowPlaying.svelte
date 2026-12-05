@@ -26,6 +26,16 @@
     }
   }
 
+  // The music app's own autoplay, switched there as its own button would.
+  // Only the host's adds songs, so only the host sees it.
+  async function toggleAutoplay() {
+    try {
+      await api.setAutoplay(!status.autoplay);
+    } catch (error) {
+      app.toast(errorText(error), "error");
+    }
+  }
+
   let skipping = $state(false);
   async function skip() {
     if (!current) return;
@@ -62,12 +72,23 @@
       class:on={repeating}
       aria-pressed={repeating}
       disabled={!app.canControl}
-      title={app.lockedReason ?? (repeating ? "Repeating this song. Click to stop." : "Repeat this song")}
+      title={app.lockedReason ?? "Repeat"}
       onclick={toggleRepeat}
     >
       <Icon name="repeat" size={15} label="Repeat" />
       {#if repeating}<span class="one" aria-hidden="true">1</span>{/if}
     </button>
+    {#if app.autoplayCounts}
+      <button
+        class="icon-btn autoplay"
+        class:on={status.autoplay}
+        aria-pressed={status.autoplay}
+        title="Autoplay"
+        onclick={toggleAutoplay}
+      >
+        <Icon name="autoplay" size={15} label="Autoplay" />
+      </button>
+    {/if}
   {/if}
 </section>
 
@@ -152,12 +173,14 @@
     display: grid;
   }
 
-  .repeat {
+  .repeat,
+  .autoplay {
     position: relative;
     flex: none;
     color: var(--text-3);
   }
-  .repeat.on {
+  .repeat.on,
+  .autoplay.on {
     color: var(--accent);
   }
   .repeat:disabled {

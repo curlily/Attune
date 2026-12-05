@@ -54,8 +54,8 @@
     const MUSICKIT_EVENTS = [
         "playbackStateDidChange", "nowPlayingItemDidChange", "queueItemsDidChange",
         "queuePositionDidChange", "mediaPlaybackError",
-        // So a repeat or shuffle press is noticed (and undone) at once.
-        "repeatModeDidChange", "shuffleModeDidChange",
+        // So a repeat, shuffle or autoplay press is noticed at once.
+        "repeatModeDidChange", "shuffleModeDidChange", "autoplayEnabledDidChange",
         // Signing in turns previews into full songs.
         "authorizationStatusDidChange",
     ];
@@ -222,7 +222,9 @@
     }
 
     // Songs MusicKit adds by itself after the queue (autoplay) aren't the
-    // session's; they are switched off during a session anyway.
+    // session's. Verified live (2026-12-05, signed in): with autoplay on,
+    // MusicKit appends them to the queue straight away, each marked
+    // `isAutoplay`. Should one start, it's paused (see `emitLocalChanges`).
     function isAutoplayItem(queue, index) {
         return Boolean(queue._queueItems?.[index]?.isAutoplay);
     }
@@ -1073,15 +1075,23 @@
 
     // The settings `prepareForSession` found, while a session lasts.
     let sessionSettings = null;
+    // MusicKit's autoplay setting as last reported to the runtime.
+    let reportedAutoplay = null;
+    // The autoplay song last paused (see `emitLocalChanges`).
+    let ownAutoplayItem = null;
 
     /**
-     * What a session needs: no autoplay (similar songs after the queue),
-     * no repeat or shuffle, and `continuous` on. Verified live: signed out,
-     * `continuous` is off and the player stops after every song instead of
-     * moving on to the next.
+     * What a session needs: no repeat or shuffle, and `continuous` on.
+     * Verified live: signed out, `continuous` is off and the player stops
+     * after every song instead of moving on to the next. Autoplay is the
+     * user's: its changes are only reported.
      */
     function keepSessionSettings({ fromUser = false } = {}) {
-        if (music.autoplayEnabled) music.autoplayEnabled = false;
+        const autoplay = Boolean(music.autoplayEnabled);
+        if (autoplay !== reportedAutoplay) {
+            reportedAutoplay = autoplay;
+            sendEvent("Autoplay", { enabled: autoplay });
+        }
         if (music.repeatMode !== REPEAT_NONE) {
             // Repeat belongs to the session: a press here is reported (the
             // runtime turns the session's repeat on or off), and MusicKit's
@@ -1138,9 +1148,49 @@
                 continuous: typeof music.continuous === "boolean" ? music.continuous : true,
             };
             sessionSettings = previous;
+            reportedAutoplay = previous.autoplay;
+            ownAutoplayItem = null;
             keepSessionSettings();
             return previous;
         });
+    }
+
+    // ---------------------------------------------------------------------
+    // Autoplay: what Apple Music would play after a song
+    // ---------------------------------------------------------------------
+    //
+    // MusicKit's autoplay (read in its code, verified live signed in,
+    // 2026-12-05): `services.itemLoader.createAutoplayStation(items)` POSTs
+    // the queue's last songs to `/v1/me/stations/continuous` and gets a
+    // station ("ra.cp-<song ID>", 670 ms); `loadStationNextTracks(station,
+    // { limit })` POSTs `/v1/me/stations/next-tracks/<id>` for its next songs
+    // (10 in 700 ms, with ISRCs and lengths, not the seed). Neither touches
+    // the queue. Both need a signed-in subscriber.
+
+    const STATION_SONGS = 10;
+
+    async function recommend(entry) {
+        const loader = music?.services?.itemLoader;
+        if (typeof loader?.createAutoplayStation !== "function" ||
+            typeof loader?.loadStationNextTracks !== "function" ||
+            !music.isAuthorized) {
+            return [];
+        }
+        const seed = String(await resolveTrack(entry.track));
+        const { station } = await loader.createAutoplayStation([{ id: seed, kind: "song" }], {});
+        if (!station) return [];
+        const songs = await loader.loadStationNextTracks(station, { limit: STATION_SONGS });
+        return (songs ?? [])
+            .filter(song => song?.attributes?.playParams && String(song.id) !== seed)
+            .map(song => withSource(descriptorOf(song), song));
+    }
+
+    /**
+     * The user switched autoplay in Attune: the same as Apple Music's own
+     * switch. The change is reported back like any other (`Autoplay`).
+     */
+    function setAutoplay(enabled) {
+        music.autoplayEnabled = enabled === true;
     }
 
     /** Put back the settings `prepareForSession` returned. */
@@ -1148,7 +1198,6 @@
         sessionSettings = null;
         if (!previous || typeof previous !== "object") return Promise.resolve();
         return asRemoteChange(async () => {
-            if (previous.autoplay === true) music.autoplayEnabled = true;
             if (Number.isInteger(previous.repeatMode) && previous.repeatMode !== REPEAT_NONE) {
                 music.repeatMode = previous.repeatMode;
             }
@@ -1279,6 +1328,20 @@
         }
         if (applying > 0 || Date.now() < suppressLocalChangesUntil) {
             rebase();
+            return;
+        }
+
+        // MusicKit's own autoplay took over after the session's last song:
+        // not the session's. Pause it once, report nothing, and let the
+        // runtime put the session's song back.
+        const mkQueue = queueOf();
+        if (sessionSettings && isAutoplayItem(mkQueue, currentIndex(mkQueue)) && music.nowPlayingItem) {
+            const item = mkQueue.items[currentIndex(mkQueue)];
+            if (ownAutoplayItem !== item) {
+                ownAutoplayItem = item;
+                asRemoteChange(() => setPlaying(false)).catch(() => {});
+                sendEvent("OwnAutoplay");
+            }
             return;
         }
 
@@ -1467,6 +1530,8 @@
         settle,
         prepareForSession,
         restoreAfterSession,
+        recommend,
+        setAutoplay,
 
         // Existing controller commands.
         getPlayState,

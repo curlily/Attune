@@ -349,6 +349,19 @@ pub async fn set_repeat(state: State<'_, AppState>, mode: RepeatMode) -> Result<
     edit(&state, QueueEdit::Repeat(mode)).await
 }
 
+/// Switch autoplay in the music app, as its own switch would. Only the
+/// host's adds songs to the session.
+#[tauri::command]
+pub async fn set_autoplay(state: State<'_, AppState>, enabled: bool) -> Result<(), AppError> {
+    let session = state.session.lock().await;
+    session
+        .as_ref()
+        .ok_or(AppError::NotInSession)?
+        .set_autoplay(enabled)
+        .await?;
+    Ok(())
+}
+
 /// Remove a song from the session queue.
 #[tauri::command]
 pub async fn queue_remove(state: State<'_, AppState>, entry_id: String) -> Result<(), AppError> {

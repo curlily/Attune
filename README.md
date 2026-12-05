@@ -128,6 +128,17 @@ code, but no rejoin secrets or server address.
 - **Host:** whoever creates the session hosts it; if they leave, whoever has been
   in it longest takes over. The host's **Allow others to change what's playing**
   decides whether everyone else may change playback and the queue.
+- **Autoplay:** when the last song in the queue starts and the host has autoplay
+  on, the song the host's music app would play next is added after it, so
+  everyone moves on to the same song. Like the apps, it plays on through that
+  song's radio list. It's the music app's own autoplay setting: the host
+  switches it with the button next to repeat or in the app, and Attune never
+  changes it otherwise. Switching it off takes effect at once and takes the
+  song it added back out.
+  Listeners' own autoplay doesn't count: should their app start a song of its
+  own after the last one, Attune pauses it and puts the session's song back.
+  Works with every supported service as host; Apple Music needs a signed-in
+  subscription.
 - **Stepping out:** stop following (and resync later) without leaving. Songs you
   can't play then no longer count.
 

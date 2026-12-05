@@ -34,6 +34,8 @@ Each adapter installs `window.__ATTUNE_BRIDGE_V1__` and the compatibility alias 
 - `applySnapshot(state)`: applies a canonical session state; resolves to `{ unavailableEntryIds }`
 - `applyOperation(operation)`: applies one provider-independent operation; resolves to `{ unavailableEntryIds }`
 - `dispose()`: removes listeners and adapter state
+- `recommend(entry)`: what the app's own autoplay would play after `entry`'s song (its radio, without the song itself), in order, as track descriptors with the service's own ID (`provider` + `providerTrackId`). It changes neither the queue nor playback. An adapter that can't tell returns `[]`.
+- Autoplay is the user's setting. `prepareForSession` returns it (`autoplay` / `autoPlay`) without changing it; during a session each change is reported as the event `Autoplay { enabled }`. `setAutoplay(enabled)` switches it when the user does so in Attune, as the app's own switch would, and is reported back the same way. When the app's own autoplay starts a song after the session's last one, the adapter pauses it, reports no operation, and sends the event `OwnAutoplay`.
 
 The controller invokes these methods through CDP. Calls return an explicit success/error envelope so JavaScript exceptions and rejected promises are not mistaken for a successful `undefined` return.
 
@@ -122,15 +124,25 @@ Waits in the adapter react to store changes instead of polling, because TIDAL's 
 - `PlayerAPI._queue.getInternalQueue()` for the full queue (the state lists at most 50 upcoming items).
 - `PlayerAPI._contextPlayer.stop` to unload the current track for an empty session queue.
 - The `searchTracks` GraphQL query, including `isrc:` search terms.
-- `SettingsAPI.autoPlay`, `PlayerAPI.setShuffle` and `setRepeat` for the neutral state.
+- `PlayerAPI.setShuffle` and `setRepeat` for the neutral state; `SettingsAPI.autoPlay` is only read and followed.
 
-The session queue is the current track plus Spotify's queued and playlist ("context") items. Recommendations ("autoplay") are left out, and autoplay is switched off during a session.
+The session queue is the current track plus Spotify's queued and playlist ("context") items. Spotify's own recommendations ("autoplay" items) are left out. `recommend` reads the song's radio from `radio-apollo/v3/stations` through the `Transport` service instead, and `SettingsAPI.autoPlay.subValue` reports the user's presses.
+
+## Autoplay
+
+Only the host's autoplay counts: at the end of the queue each app would play a different song. Attune doesn't switch anyone's autoplay off for a session: the runtime reads it from the app (`prepareForSession`'s `autoplay` / `autoPlay`, then `Autoplay` events). The only change is the user's own click on Attune's autoplay button (`SessionRuntime::set_autoplay` → `setAutoplay`).
+
+When the last song becomes current and the host has autoplay on, the host's runtime asks its adapter for that song's radio (`recommend`) and inserts the list's first song as an ordinary `queue.insert`. Everyone then moves on to it like to any queued song, and has the whole last song to find it. When that song becomes the last, the next song of the same list follows, as the apps play a radio in order; only a song someone queued, or an empty list, starts a new one. So no history of played songs is needed: re-asking after every song would bounce between two songs that list each other first. Nothing is added while the song repeats or if someone queues something meanwhile. If the queue had already run out (paused at the end of its last song), the runtime also advances to the new song.
+
+The host switching autoplay (in their app or in Attune) takes effect at once: off removes the songs autoplay added that haven't started; on again, the last song's radio is asked for anew.
+
+An app whose autoplay is on but doesn't count (a listener's, or the host's when the queue ran out before the radio arrived) plays a song of its own after the session's last one. Its adapter pauses that song and sends `OwnAutoplay` instead of reporting it. The runtime then pauses the session if its last song has ended (when this user may control playback) and loads the session's song back, ended and paused, as an app with autoplay off shows the end of a queue. How each adapter tells: Spotify's current item has `provider: "autoplay"` (verified live); MusicKit's queue item is marked `isAutoplay` (verified live); TIDAL and YouTube Music: the session's last song had (nearly) ended, autoplay is on, and a song the session doesn't have is current.
 
 ## YouTube Music adapter notes
 
 `core/src/adapters/youtube_music.js` runs in music.youtube.com, opened in a Chromium browser. The page's script names are generated and its code is minified, so the adapter depends on neither. It reaches everything from the `ytmusic-player-bar` and `ytmusic-app` elements (all verified live, details and the one-time sign-in in [PROVIDER_ADAPTERS.md](PROVIDER_ADAPTERS.md)):
 
-- The app's Redux store for the queue, by action name: `UPDATE_ITEMS` (replace everything after the current item), `CLEAR`, `ADD_ITEMS`, and `SET_AUTOPLAY_ENABLED` / `SET_REPEAT` for the neutral state.
+- The app's Redux store for the queue, by action name: `UPDATE_ITEMS` (replace everything after the current item), `CLEAR`, `ADD_ITEMS`, and `SET_REPEAT` for the neutral state (`queue.autoplay` is only read).
 - The queue service's `selectQueueItem` to make an item current and start it.
 - The YouTube player API (`playVideo`, `pauseVideo`, `seekTo`, `getCurrentTime`, `getPlayerState`).
 - The app's network manager for song search (`/search`) and for queue items by video ID (`/music/get_queue`).
@@ -144,7 +156,7 @@ The session queue is the current track plus Spotify's queued and playlist ("cont
 - `playAt`, `playLater` and the queue's `remove` for edits that keep the current song.
 - `play`, `pause`, `seekToTime` (debounced by MusicKit: one seek at a time), `stop` and `clearQueue`.
 - The catalog API (`api.music`) for ISRC lookups (`filter[isrc]`) and song search.
-- `autoplayEnabled`, `repeatMode`, `shuffleMode` and `continuous` for the neutral state.
+- `repeatMode`, `shuffleMode` and `continuous` for the neutral state; `autoplayEnabled` is only read.
 - The `<audio id="apple-music-player">` element for millisecond positions and media events, and muted while a paused start begins (MusicKit's volume is put back afterwards).
 
 ## Validation

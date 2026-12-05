@@ -385,8 +385,9 @@
     // - "context": the rest of the playlist or album being played,
     // - "autoplay": recommendations after the context ends.
     // Attune's queue is the current track plus the queue and context items.
-    // Autoplay items are left out: Spotify regenerates them at will, and
-    // autoplay is switched off for the length of a session.
+    // Autoplay items are left out: Spotify regenerates them at will. Should
+    // one start after the session's last song, it's paused (see
+    // `emitLocalChanges`); the setting itself is the user's.
 
     // Spotify identifies each queue occurrence by a `uid`; Attune entry IDs
     // are mapped to those.
@@ -1179,9 +1180,8 @@
 
     /**
      * Turn off what a session can't follow: shuffle and repeat (they change
-     * what plays next behind Attune's back) and autoplay (it adds
-     * recommendations after the queue). Returns the user's settings, for
-     * `restoreAfterSession`.
+     * what plays next behind Attune's back). Returns the user's settings,
+     * for `restoreAfterSession`. Autoplay is only read and then followed.
      */
     function prepareForSession() {
         return asRemoteChange(async () => {
@@ -1208,9 +1208,6 @@
                     console.warn("[Attune] Spotify refused a setting change", error);
                 }
             };
-            if (previous.autoPlay === true) {
-                await attempt(() => settings.autoPlay.setValue(false));
-            }
             if (previous.repeat !== REPEAT_OFF) {
                 await attempt(() => player.setRepeat(REPEAT_OFF));
                 await waitFor(now => now?.repeat === REPEAT_OFF, 2_000);
@@ -1220,19 +1217,58 @@
                 await attempt(() => player.setShuffle(false));
                 await waitFor(now => !now?.shuffle, 2_000);
             }
-            // Spotify drops its recommendations a moment after autoplay is
-            // switched off.
-            if (previous.autoPlay === true) {
-                await waitFor(now => !(now?.nextItems ?? []).some(item => item.provider === "autoplay"), 2_000);
-            }
             keepNeutral = true;
+            reportedAutoplay = previous.autoPlay;
+            ownAutoplayUid = null;
+            watchAutoplay();
             return previous;
         });
+    }
+
+    // Spotify's autoplay setting as last reported to the runtime.
+    let reportedAutoplay = null;
+    // The autoplay song last paused (see `emitLocalChanges`).
+    let ownAutoplayUid = null;
+    let autoplayUnsubscribe = null;
+
+    /**
+     * Verified live (1.3.8): `SettingsAPI.autoPlay.subValue(callback)` calls
+     * back with each new value, 0.2–1.3 s after it changes, and returns a
+     * function that ends the subscription. Each new value is reported.
+     * Being late, a callback can be for a value that has changed again
+     * since, so only the setting's value now counts.
+     */
+    function watchAutoplay() {
+        autoplayUnsubscribe?.();
+        autoplayUnsubscribe = null;
+        const setting = getSettings()?.autoPlay;
+        if (typeof setting?.subValue !== "function") return;
+        try {
+            const unsubscribe = setting.subValue(async value => {
+                if (!keepNeutral || typeof value !== "boolean" || value === reportedAutoplay) return;
+                if ((await setting.getValue?.()) !== value || value === reportedAutoplay) return;
+                reportedAutoplay = value;
+                sendEvent("Autoplay", { enabled: value });
+            });
+            if (typeof unsubscribe === "function") autoplayUnsubscribe = unsubscribe;
+        } catch (error) {
+            console.warn("[Attune] Can't follow Spotify's autoplay setting", error);
+        }
+    }
+
+    /**
+     * The user switched autoplay in Attune: the same as Spotify's own
+     * setting. The change is reported back like any other (`Autoplay`).
+     */
+    async function setAutoplay(enabled) {
+        await getSettings()?.autoPlay?.setValue?.(enabled === true);
     }
 
     /** Put back the settings `prepareForSession` returned. */
     function restoreAfterSession(previous) {
         keepNeutral = false;
+        autoplayUnsubscribe?.();
+        autoplayUnsubscribe = null;
         clearTimeout(shuffleTimer);
         shuffleTimer = null;
         if (!previous || typeof previous !== "object") return Promise.resolve();
@@ -1244,7 +1280,6 @@
                     console.warn("[Attune] Spotify refused a setting change", error);
                 }
             };
-            if (previous.autoPlay === true) await attempt(() => getSettings()?.autoPlay?.setValue?.(true));
             if (Number.isInteger(previous.repeat) && previous.repeat !== REPEAT_OFF) {
                 await attempt(() => player.setRepeat(previous.repeat));
             }
@@ -1356,6 +1391,20 @@
         }
         // Not a track (an advertisement, a podcast): wait for music.
         if (player.getState()?.item && !view.current) return;
+
+        // Spotify's own autoplay took over after the session's last song
+        // (verified live 2026-12-05: the current item's `provider` is then
+        // "autoplay"). Not the session's: pause it once, report nothing, and
+        // let the runtime put the session's song back.
+        const item = player.getState()?.item;
+        if (keepNeutral && item?.provider === "autoplay") {
+            if (ownAutoplayUid !== item.uid) {
+                ownAutoplayUid = item.uid;
+                asRemoteChange(() => setPlaying(false)).catch(() => {});
+                sendEvent("OwnAutoplay");
+            }
+            return;
+        }
 
         // A playing track that is still buffering hasn't arrived yet.
         if (!view.isPaused && view.isBuffering) {
@@ -1588,6 +1637,64 @@
     }
 
     // ---------------------------------------------------------------------
+    // Autoplay: what Spotify would play after a song
+    // ---------------------------------------------------------------------
+    //
+    // Spotify's autoplay runs in its native player, out of reach. Its song
+    // radio ("station") is the same kind of list: `radio-apollo/v3/stations/
+    // <track URI>` on Spotify's own API host, through the `Transport`
+    // service, which signs the request when the URL starts with `@webgate/`
+    // (verified live 2026-12-05, 300 ms, Spotify 1.3.8: 10 songs, not the
+    // seed). Without `@webgate/` the request goes out unsigned (401). Each
+    // song comes with its title, main artist, album and art, but no length
+    // and no other artists; the Web API that has them is rate-limited for
+    // the app (429). A search finds the rest.
+
+    const STATION_SONGS = 10;
+    const DESCRIBING_AT_ONCE = 4;
+
+    async function recommend(entry) {
+        const transport = getService("Transport");
+        if (typeof transport?.request !== "function") return [];
+        const seed = await resolveTrack(entry.track);
+        const response = await transport.request(
+            `@webgate/radio-apollo/v3/stations/${seed}?count=${STATION_SONGS}&autoplay=true`,
+            { method: "GET", responseType: "json" },
+        );
+        if (response?.status !== 200 || !Array.isArray(response?.body?.tracks)) {
+            throw new Error(`Spotify's song radio answered ${response?.status}`);
+        }
+        const songs = response.body.tracks
+            .filter(song => isTrackUri(song?.uri) && song.uri !== seed)
+            .map(song => withSource(descriptorFromMetadata(song.metadata), song.uri));
+        // The session plays the list in order, so every song is described
+        // in full (a few searches at a time) and keeps its place. One the
+        // search doesn't list stays as the radio described it.
+        const described = new Array(songs.length).fill(null);
+        let next = 0;
+        await Promise.all(Array.from({ length: Math.min(DESCRIBING_AT_ONCE, songs.length) }, async () => {
+            while (next < songs.length) {
+                const index = next++;
+                described[index] = await describeFully(songs[index]);
+            }
+        }));
+        return songs.map((song, index) => described[index] ?? song);
+    }
+
+    // The search's description of this exact song (length, every artist,
+    // album art), or null when the search doesn't list it.
+    async function describeFully(song) {
+        try {
+            const candidates = await searchTracks(`${song.title} ${song.artists[0] ?? ""}`.trim(), 10);
+            const same = candidates.find(candidate => candidate.uri === song.providerTrackId);
+            if (!same) return null;
+            return withSource({ ...same.track, coverUrl: imageUrl(same.coverUrl) ?? song.coverUrl }, same.uri);
+        } catch {
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------------------
     // Legacy methods retained for the current Rust/UI call sites
     // ---------------------------------------------------------------------
 
@@ -1659,6 +1766,8 @@
         clearTimeout(shuffleTimer);
         shuffleTimer = null;
         keepNeutral = false;
+        autoplayUnsubscribe?.();
+        autoplayUnsubscribe = null;
         overflow = [];
         removeListeners.forEach(remove => remove?.());
         removeListeners = [];
@@ -1693,6 +1802,8 @@
         settle,
         prepareForSession,
         restoreAfterSession,
+        recommend,
+        setAutoplay,
 
         // Existing controller commands.
         getPlayState,

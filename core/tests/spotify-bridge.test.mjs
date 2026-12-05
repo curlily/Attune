@@ -204,12 +204,19 @@ function createSpotify() {
         },
     };
 
+    const autoPlayWatchers = new Set();
     const settings = {
         autoPlay: {
             getValue: async () => model.autoPlay,
             setValue: async value => {
                 calls.push({ setAutoPlay: value });
                 model.autoPlay = value;
+                // Spotify calls back a little later, and not on subscribing.
+                setTimeout(() => autoPlayWatchers.forEach(watcher => watcher(value)), 20);
+            },
+            subValue(watcher) {
+                autoPlayWatchers.add(watcher);
+                return () => autoPlayWatchers.delete(watcher);
             },
         },
     };
@@ -239,9 +246,25 @@ function createSpotify() {
         return { data: { searchV2: { tracksV2: { items } } } };
     }
 
+    // The song radio on Spotify's API host (verified live): title, main
+    // artist, album and art, no length. Signed only through `@webgate/`.
+    const transport = {
+        requests: [],
+        async request(url) {
+            transport.requests.push(url);
+            if (!url.startsWith("@webgate/radio-apollo/v3/stations/")) return { status: 401, body: "" };
+            const station = ["spotify:track:b", "spotify:track:c"].map(uri => ({
+                uri,
+                metadata: { title: CATALOG[uri].title, artist_name: CATALOG[uri].artist, album_title: "Album", image_url: "spotify:image:abc" },
+            }));
+            return { status: 200, body: { tracks: station } };
+        },
+    };
+
     const spotify = {
         player,
         graphql,
+        transport,
         settings,
         calls,
         searches,
@@ -299,6 +322,7 @@ async function loadAdapter(setup, { pageSetTimeout = setTimeout } = {}) {
             [Symbol("PlayerAPI"), { instance: spotify.player }],
             [Symbol("GraphQLLoader"), { instance: spotify.graphql }],
             [Symbol("SettingsAPI"), { instance: spotify.settings }],
+            [Symbol("Transport"), { instance: spotify.transport }],
         ]),
     };
     const element = {
@@ -659,7 +683,7 @@ test("Session settings are switched off and put back", async () => {
     assert.deepEqual({ ...previous }, { shuffle: true, repeat: 1, autoPlay: true });
     assert.equal(spotify.model.shuffle, false);
     assert.equal(spotify.model.repeat, 0);
-    assert.equal(spotify.model.autoPlay, false);
+    assert.equal(spotify.model.autoPlay, true, "autoplay is only read");
 
     await bridge.restoreAfterSession(previous);
     assert.equal(spotify.model.shuffle, true);
@@ -909,4 +933,63 @@ test("A title without Spotify's remaster tag still finds the remaster", async ()
     });
     assert.deepEqual([...outcome.unavailableEntryIds], ["session-live"]);
     assert.deepEqual(entryIds(bridge.getState()), ["session-a", "session-hotel"]);
+});
+
+test("Spotify recommends its song radio for autoplay, with lengths from its search", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    const tracks = await bridge.recommend(entry("seed", "spotify:track:a"));
+    assert.deepEqual(Array.from(tracks, track => [track.title, track.providerTrackId, track.durationMs]), [
+        ["Song B", "spotify:track:b", DURATION_MS],
+        ["Song C", "spotify:track:c", DURATION_MS],
+    ]);
+    assert.ok(spotify.transport.requests[0].startsWith("@webgate/radio-apollo/v3/stations/spotify:track:a?"));
+    assert.equal(events.filter(event => event.type === "Operation").length, 0);
+});
+
+test("During a session Spotify's autoplay is only followed: its changes are reported", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    const changes = () => events.filter(event => event.type === "Autoplay").map(event => ({ ...event.data }));
+    const previous = await bridge.prepareForSession();
+    assert.equal(previous.autoPlay, true);
+    assert.equal(spotify.model.autoPlay, true);
+
+    // The user switches it off and on in Spotify's settings.
+    await spotify.settings.autoPlay.setValue(false);
+    await settle();
+    await spotify.settings.autoPlay.setValue(true);
+    await settle();
+    assert.deepEqual(changes(), [{ enabled: false }, { enabled: true }]);
+    assert.equal(spotify.calls.filter(call => "setAutoPlay" in call).length, 2, "only the user's own");
+
+    await bridge.restoreAfterSession(previous);
+    await spotify.settings.autoPlay.setValue(false);
+    await settle();
+    assert.equal(changes().length, 2, "not followed after the session");
+    assert.equal(spotify.calls.filter(call => "setAutoPlay" in call).length, 3);
+});
+
+test("Spotify's own autoplay song after the session's last is paused and not shared", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await settle();
+    events.length = 0;
+
+    // Verified live: the current item's provider is then "autoplay".
+    spotify.model.current = spotify.internalTrack("spotify:track:c", "autoplay");
+    spotify.model.isPaused = false;
+    spotify.model.positionMs = 0;
+    spotify.publish();
+    await settle();
+    assert.deepEqual(events.filter(event => event.type === "OwnAutoplay").length, 1);
+    assert.deepEqual(operations(events), [], "nothing reaches the session");
+    assert.equal(spotify.model.isPaused, true, "paused");
+});
+
+test("Switching autoplay in Attune switches Spotify's own, and it's reported like a press", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await bridge.setAutoplay(false);
+    await settle();
+    assert.equal(spotify.model.autoPlay, false);
+    assert.deepEqual(events.filter(event => event.type === "Autoplay").map(event => ({ ...event.data })), [{ enabled: false }]);
 });

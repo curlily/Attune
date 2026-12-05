@@ -52,6 +52,7 @@ pub fn run() {
         commands::session::queue_move,
         commands::session::queue_remove,
         commands::session::set_repeat,
+        commands::session::set_autoplay,
         commands::session::queue_play_now,
         commands::session::get_session_status,
         commands::session::get_join_code,

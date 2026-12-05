@@ -493,6 +493,7 @@ mod tests {
             host_client_id: None,
             others_can_control: true,
             repeat: Default::default(),
+            autoplay: false,
         }
     }
 

@@ -176,6 +176,8 @@ export interface RuntimeStatus {
   othersCanControl: boolean;
   /** What happens when the current song ends. */
   repeat: RepeatMode;
+  /** Whether your music app has autoplay on. Only the host's adds songs. */
+  autoplay: boolean;
 }
 
 export type RepeatMode = "off" | "one";
@@ -239,6 +241,7 @@ export const api = {
   queueMove: (entryId: string, toIndex: number) => invoke<void>("queue_move", { entryId, toIndex }),
   queueRemove: (entryId: string) => invoke<void>("queue_remove", { entryId }),
   setRepeat: (mode: RepeatMode) => invoke<void>("set_repeat", { mode }),
+  setAutoplay: (enabled: boolean) => invoke<void>("set_autoplay", { enabled }),
   /** Play a queued song now, in place of the current one. */
   queuePlayNow: (entryId: string) => invoke<void>("queue_play_now", { entryId }),
   getSessionStatus: () => invoke<RuntimeStatus | null>("get_session_status"),

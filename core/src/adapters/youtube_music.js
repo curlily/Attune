@@ -27,6 +27,9 @@
     // A track that is loading or buffering is in between two states.
     const BUFFERING_WAIT_MS = 3_000;
     const REMOTE_CHANGE_SUPPRESSION_MS = 300;
+    // How near its end the session's last song must be for a new song to
+    // count as the app's own autoplay.
+    const OWN_AUTOPLAY_SLACK_MS = 8_000;
     // How long the page may take to show a change we asked for.
     const CHANGE_TIMEOUT_MS = 5_000;
     // A track may take this long to start (a slow connection).
@@ -1204,46 +1207,60 @@
 
     // The settings `prepareForSession` found, while a session lasts.
     let sessionSettings = null;
+    // The app's autoplay setting as last reported to the runtime.
+    let reportedAutoplay = null;
 
     /**
-     * Verified live: starting a song turns autoplay back on, unless the
-     * app believes the user chose the setting. So mark it as chosen, and
-     * switch it off again should it come back.
+     * During a session: autoplay is the user's, so its changes are only
+     * reported (the app's own included: starting a song turns it back on
+     * unless the user chose the setting, verified live). Repeat belongs to
+     * the session: a press here is reported (the runtime turns the
+     * session's repeat on or off), and the app's own goes off again.
+     * Shuffle needs nothing: here it's a one-time reordering, shared like
+     * any other queue change.
      */
-    function keepAutoplayOff({ fromUser = false } = {}) {
+    function followSessionSettings({ fromUser = false } = {}) {
         const queue = appState().queue ?? {};
-        if (queue.hasUserChangedDefaultAutoplayMode !== true) {
-            dispatch("HAS_USER_CHANGED_DEFAULT_AUTOPLAY_MODE", true);
+        if (typeof queue.autoplay === "boolean" && queue.autoplay !== reportedAutoplay) {
+            reportedAutoplay = queue.autoplay;
+            sendEvent("Autoplay", { enabled: queue.autoplay });
         }
-        if (queue.autoplay !== false) dispatch("SET_AUTOPLAY_ENABLED", false);
         if (queue.repeatMode && queue.repeatMode !== REPEAT_OFF) {
-            // Repeat belongs to the session: a press here is reported (the
-            // runtime turns the session's repeat on or off), and the app's
-            // own goes off again. Shuffle needs nothing: here it's a one-time
-            // reordering, shared like any other queue change.
             if (fromUser) sendOperation({ type: "playback.setRepeat", mode: "one" });
             dispatch("SET_REPEAT", REPEAT_OFF);
         }
     }
 
     /**
-     * Turn off what a session can't follow: autoplay (similar songs after
-     * the queue) and repeat. Returns the user's settings, for
-     * `restoreAfterSession`. Shuffle here is a one-time reordering of the
-     * queue, not a mode, so there is nothing to switch off.
+     * Turn off what a session can't follow: repeat. Returns the user's
+     * settings, for `restoreAfterSession`. Shuffle here is a one-time
+     * reordering of the queue, not a mode, so there is nothing to switch
+     * off. Autoplay is only read: its songs are caught when they start
+     * (`isOwnAutoplay`).
      */
     function prepareForSession() {
         return asRemoteChange(async () => {
             const queue = appState().queue ?? {};
             const previous = {
                 autoplay: typeof queue.autoplay === "boolean" ? queue.autoplay : null,
-                autoplayChosen: Boolean(queue.hasUserChangedDefaultAutoplayMode),
                 repeatMode: typeof queue.repeatMode === "string" ? queue.repeatMode : REPEAT_OFF,
             };
             sessionSettings = previous;
-            keepAutoplayOff();
+            reportedAutoplay = previous.autoplay;
+            followSessionSettings();
             return previous;
         });
+    }
+
+    /**
+     * The user switched autoplay in Attune: what the app's own toggle does
+     * (it also marks the setting as chosen). The change is reported back
+     * like any other (`Autoplay`).
+     */
+    function setAutoplay(enabled) {
+        dispatch("HAS_USER_CHANGED_DEFAULT_AUTOPLAY_MODE", true);
+        dispatch("SET_AUTOPLAY_ENABLED", enabled === true);
+        scheduleEmit();
     }
 
     /** Put back the settings `prepareForSession` returned. */
@@ -1251,12 +1268,25 @@
         sessionSettings = null;
         if (!previous || typeof previous !== "object") return Promise.resolve();
         return asRemoteChange(async () => {
-            if (previous.autoplayChosen === false) dispatch("HAS_USER_CHANGED_DEFAULT_AUTOPLAY_MODE", false);
-            if (previous.autoplay === true) dispatch("SET_AUTOPLAY_ENABLED", true);
             if (typeof previous.repeatMode === "string" && previous.repeatMode !== REPEAT_OFF) {
                 dispatch("SET_REPEAT", previous.repeatMode);
             }
         });
+    }
+
+    /**
+     * During a session, the app's own autoplay starting a song after the
+     * session's last one: that song had (nearly) ended, autoplay is on, and
+     * a song the session doesn't have is current (from `automixItems`).
+     */
+    function isOwnAutoplay(before, after, autoplayOn) {
+        if (!sessionSettings || !autoplayOn || before.queue.length !== 1 || !after.currentEntryId) return false;
+        if (before.queue.some(entry => entry.entryId === after.currentEntryId)) return false;
+        const duration = before.queue[0].track?.durationMs;
+        if (!Number.isFinite(duration)) return false;
+        const { positionMs, isPlaying, positionCapturedAtMs } = before.playback;
+        const position = positionMs + (isPlaying ? Math.max(0, Date.now() - positionCapturedAtMs) : 0);
+        return position >= duration - OWN_AUTOPLAY_SLACK_MS;
     }
 
     // ---------------------------------------------------------------------
@@ -1358,7 +1388,7 @@
 
     function emitLocalChanges() {
         if (sessionSettings) {
-            keepAutoplayOff({ fromUser: applying === 0 && Date.now() >= suppressLocalChangesUntil });
+            followSessionSettings({ fromUser: applying === 0 && Date.now() >= suppressLocalChangesUntil });
         }
         if (noteInterruption()) return;
         // A held video: shared once its song plays.
@@ -1402,6 +1432,14 @@
         baseline = after;
         baselineSettled = !loading;
         if (!before) return;
+
+        if (isOwnAutoplay(before, after, appState().queue?.autoplay === true)) {
+            // Not the session's song: pause it, and let the runtime put the
+            // session's song back.
+            asRemoteChange(() => setPlaying(false)).catch(() => {});
+            sendEvent("OwnAutoplay");
+            return;
+        }
 
         const currentChanged = before.currentEntryId !== after.currentEntryId;
         let reported = false;
@@ -1772,6 +1810,58 @@
 
 
     // ---------------------------------------------------------------------
+    // Autoplay: what YouTube Music would play after a song
+    // ---------------------------------------------------------------------
+    //
+    // The song's radio: the `next` request for the video with the playlist
+    // `RDAMVM<video ID>`, what the app's "Start radio" asks for. Its queue
+    // items are the same renderers as the queue's, starting with the song
+    // itself. If that fails, the app's own autoplay list
+    // (`queue.automixItems`), which it fetches even with autoplay off, but
+    // for its own queue's songs.
+
+    const MAX_RECOMMENDATIONS = 20;
+
+    function collectQueueItems(node, items = [], depth = 0) {
+        if (!node || typeof node !== "object" || depth > 24) return items;
+        if (node.playlistPanelVideoRenderer || node.playlistPanelVideoWrapperRenderer) {
+            items.push(node);
+            return items;
+        }
+        for (const value of Object.values(node)) collectQueueItems(value, items, depth + 1);
+        return items;
+    }
+
+    async function recommend(entry) {
+        const seed = await resolveTrack(entry.track);
+        let items = [];
+        try {
+            const response = await fetchRetrying(
+                "/next",
+                { videoId: seed, playlistId: `RDAMVM${seed}`, isAudioOnly: true },
+                "YouTube Music took too long to start the song's radio",
+                "YouTube Music refused the song's radio",
+            );
+            items = collectQueueItems(response);
+        } catch (error) {
+            console.warn("[Attune]", error.message);
+        }
+        if (!items.length) items = appState().queue.automixItems ?? [];
+        const seen = new Set([seed]);
+        const tracks = [];
+        for (const item of items) {
+            const videoId = videoIdOf(item);
+            if (!videoId || seen.has(videoId)) continue;
+            seen.add(videoId);
+            const track = descriptorOf(item);
+            if (!track.title) continue;
+            tracks.push({ ...track, provider: "YoutubeMusic", providerTrackId: videoId });
+            if (tracks.length >= MAX_RECOMMENDATIONS) break;
+        }
+        return tracks;
+    }
+
+    // ---------------------------------------------------------------------
     // Legacy methods retained for the current Rust/UI call sites
     // ---------------------------------------------------------------------
 
@@ -1862,6 +1952,8 @@
         settle,
         prepareForSession,
         restoreAfterSession,
+        recommend,
+        setAutoplay,
 
         // Existing controller commands.
         getPlayState,

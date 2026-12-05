@@ -27,9 +27,25 @@
 //! provider are caught up to the moment they're applied (a seek that took
 //! 80 ms to arrive lands 80 ms further on), and positions published are
 //! moved ahead by the time they take to reach the server.
+//!
+//! # Autoplay
+//!
+//! Only the host's autoplay counts. It's the music app's own setting: the
+//! runtime reads it live, and changes it only when the user switches it in
+//! Attune (the same as the app's switch). When the last
+//! song starts and the host has autoplay on, the host's runtime adds what
+//! the app's radio for that song plays next to the session queue, and the
+//! following songs from the same list after that, as the app's autoplay
+//! would. Everyone moves on to them like to any queued song.
+//!
+//! An app whose autoplay is on but doesn't count (a listener's, or the
+//! host's when its song beat the runtime's) plays a song of its own once
+//! the session's queue runs out. Its adapter pauses it and says so
+//! ([`BridgeEvent::OwnAutoplay`]); the runtime puts the session's last song
+//! back, ended, as an app with autoplay off would show it.
 
 use std::{
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     future::Future,
     pin::Pin,
     sync::Arc,
@@ -43,6 +59,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 use tracing::{debug, info, warn};
+use uuid::Uuid;
 
 use crate::{
     Error, Result,
@@ -54,7 +71,7 @@ use crate::{
     protocol::{
         FoundTrack, MAX_FOUND_TRACKS_PER_MESSAGE, PROTOCOL_VERSION, Participant, ParticipantStatus,
         QueueEntry, RejectCode, RepeatMode, ReplacePlayback, SessionControl, SessionMusicState,
-        SessionOperation, SessionSnapshot, state,
+        SessionOperation, SessionSnapshot, TrackDescriptor, state,
     },
     session::{
         activity::{self, Activity},
@@ -239,6 +256,16 @@ async fn prepare<B: ProviderBridge>(bridge: &B) -> Value {
     })
 }
 
+/// Whether the user's music app has autoplay on, as `prepare_for_session`
+/// found it (it reads the setting and leaves it alone). Adapters name it
+/// `autoplay` (YouTube Music, Apple Music) or `autoPlay` (TIDAL, Spotify);
+/// unknown is off.
+fn autoplay_setting(settings: &Value) -> bool {
+    ["autoplay", "autoPlay"]
+        .iter()
+        .any(|key| settings.get(key) == Some(&Value::Bool(true)))
+}
+
 /// Put the user's settings back after a session.
 async fn restore<B: ProviderBridge>(bridge: &B, settings: &Value) {
     if settings.is_null() {
@@ -255,6 +282,8 @@ enum Command {
     /// This user's "Allow others to change what's playing".
     AllowOthers(bool),
     Edit(QueueEdit, oneshot::Sender<Result<()>>),
+    /// The user switched autoplay in Attune.
+    Autoplay(bool, oneshot::Sender<Result<()>>),
     Leave(oneshot::Sender<Result<()>>),
 }
 
@@ -306,6 +335,7 @@ impl SessionRuntime {
             start.snapshot,
             SyncState::Synced,
         );
+        worker.autoplay = autoplay_setting(&settings);
         worker.provider_settings = settings;
         worker.allow_others = allow_others;
         Ok(Self::spawn(worker, start.credentials))
@@ -346,6 +376,7 @@ impl SessionRuntime {
             start.snapshot,
             SyncState::Resyncing,
         );
+        worker.autoplay = autoplay_setting(&settings);
         worker.provider_settings = settings;
         worker.allow_others = allow_others;
         // What others found already, so loading the list can use it.
@@ -407,6 +438,17 @@ impl SessionRuntime {
             .send(Command::AllowOthers(allowed))
             .await
             .map_err(|_| Error::SessionClosed)
+    }
+
+    /// Switch the music app's own autoplay, as its own switch would. Only
+    /// the host's adds songs to the session. Returns once the app has it.
+    pub async fn set_autoplay(&self, enabled: bool) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::Autoplay(enabled, reply))
+            .await
+            .map_err(|_| Error::SessionClosed)?;
+        response.await.map_err(|_| Error::SessionClosed)?
     }
 
     /// Apply the session's current state and follow again.
@@ -547,6 +589,17 @@ struct Worker<B> {
     /// The session queue's entry IDs when `local_covers` was last read.
     covers_read_for: Vec<String>,
     drift: Drift,
+    /// The music app's autoplay setting, as the app reports it. Counts
+    /// while this user hosts.
+    autoplay: bool,
+    /// The last song autoplay followed; each is followed once.
+    autoplay_seed: Option<String>,
+    /// The rest of the radio list autoplay plays from, in order.
+    autoplay_next: VecDeque<TrackDescriptor>,
+    /// Entries autoplay added: its list goes on after them.
+    autoplay_added: HashSet<String>,
+    recommended_tx: mpsc::UnboundedSender<(String, Result<Vec<TrackDescriptor>>)>,
+    recommended_rx: mpsc::UnboundedReceiver<(String, Result<Vec<TrackDescriptor>>)>,
 }
 
 impl<B: ProviderBridge> Worker<B> {
@@ -572,11 +625,13 @@ impl<B: ProviderBridge> Worker<B> {
             host_client_id: None,
             others_can_control: true,
             repeat: Default::default(),
+            autoplay: false,
         };
         let (status, _) = watch::channel(initial_status);
         let (notices, _) = broadcast::channel(NOTICE_CAPACITY);
         let (activity, _) = broadcast::channel(NOTICE_CAPACITY);
         let (prefetched_tx, prefetched_rx) = mpsc::unbounded_channel();
+        let (recommended_tx, recommended_rx) = mpsc::unbounded_channel();
         let worker = Self {
             bridge,
             client,
@@ -613,6 +668,12 @@ impl<B: ProviderBridge> Worker<B> {
             local_covers: HashMap::new(),
             covers_read_for: Vec::new(),
             drift: Drift::default(),
+            autoplay: false,
+            autoplay_seed: None,
+            autoplay_next: VecDeque::new(),
+            autoplay_added: HashSet::new(),
+            recommended_tx,
+            recommended_rx,
         };
         worker.publish();
         worker
@@ -688,6 +749,14 @@ impl<B: ProviderBridge> Worker<B> {
                         Flow::Continue
                     }
                     Some(Command::Resync) => { self.resync().await; Flow::Continue }
+                    Some(Command::Autoplay(enabled, reply)) => {
+                        let result = self.bridge.set_autoplay(enabled).await;
+                        if result.is_ok() {
+                            self.on_autoplay_setting(enabled).await;
+                        }
+                        let _ = reply.send(result);
+                        Flow::Continue
+                    }
                     Some(Command::AllowOthers(allowed)) => {
                         self.allow_others = allowed;
                         self.apply_own_rule().await;
@@ -702,6 +771,10 @@ impl<B: ProviderBridge> Worker<B> {
                     self.on_prefetched(deferral, outcome).await;
                     Flow::Continue
                 }
+                Some((seed, recommended)) = self.recommended_rx.recv() => {
+                    self.on_recommended(seed, recommended).await;
+                    Flow::Continue
+                }
                 event = self.client_events.recv() => match event {
                     Ok(event) => self.on_session_event(event).await,
                     Err(broadcast::error::RecvError::Lagged(missed)) => {
@@ -713,6 +786,14 @@ impl<B: ProviderBridge> Worker<B> {
                 },
                 event = self.bridge_events.recv() => match event {
                     Ok(BridgeEvent::Operation(operation)) => { self.on_local(operation).await; Flow::Continue }
+                    Ok(BridgeEvent::Autoplay(change)) => {
+                        self.on_autoplay_setting(change.enabled).await;
+                        Flow::Continue
+                    }
+                    Ok(BridgeEvent::OwnAutoplay) => {
+                        self.on_own_autoplay().await;
+                        Flow::Continue
+                    }
                     Ok(BridgeEvent::Interruption(interruption)) => {
                         if interruption.active && !matches!(self.sync, SyncState::SteppedOut | SyncState::Ended) {
                             self.notify(Notice::Interrupted { reason: interruption.reason.clone() });
@@ -737,6 +818,7 @@ impl<B: ProviderBridge> Worker<B> {
             if let Flow::Stop = flow {
                 break None;
             }
+            self.autoplay_if_ending().await;
         };
 
         self.set_sync(SyncState::Ended).await;
@@ -1107,6 +1189,7 @@ impl<B: ProviderBridge> Worker<B> {
             host_client_id: self.control.as_ref().map(|c| c.host_client_id.clone()),
             others_can_control: self.control.as_ref().is_none_or(|c| c.others_can_control),
             repeat: self.mirror.repeat,
+            autoplay: self.autoplay,
         });
     }
 
@@ -1291,7 +1374,12 @@ impl<B: ProviderBridge> Worker<B> {
     /// Submit a queue edit from the UI. Once accepted it is applied like
     /// anyone else's change: to the mirror, and to the provider if synced.
     async fn edit(&mut self, edit: QueueEdit) -> Result<()> {
-        let operation = edit.operation();
+        self.submit_own(edit.operation()).await
+    }
+
+    /// Submit a change made by Attune rather than in the music app. Once
+    /// the server has it, it reaches the provider like anyone else's.
+    async fn submit_own(&mut self, operation: SessionOperation) -> Result<()> {
         match self
             .client()
             .submit_operation(operation.clone(), self.applied)
@@ -1311,6 +1399,205 @@ impl<B: ProviderBridge> Worker<B> {
                 Err(Error::EditRejected { code, message })
             }
         }
+    }
+
+    // -----------------------------------------------------------------------
+    // Autoplay
+    // -----------------------------------------------------------------------
+
+    /// As host with autoplay on, add the next song from the music app's
+    /// radio list once the session's last song is current. Then, not when
+    /// it ends: everyone has the length of the song to find the next one,
+    /// and the queue never runs out (at its end every app stops on its own,
+    /// and each one's autoplay would have picked something else).
+    ///
+    /// Like the apps' own autoplay, it plays one list in order: the radio
+    /// of the last song someone queued, asked for once, and a new one only
+    /// when that list is used up.
+    async fn autoplay_if_ending(&mut self) {
+        if !self.autoplay_applies() || self.mirror.queue.len() != 1 {
+            return;
+        }
+        let Some(mut seed) = self.mirror.queue.first().cloned() else {
+            return;
+        };
+        if self.autoplay_seed.as_ref() == Some(&seed.entry_id) {
+            return;
+        }
+        self.autoplay_seed = Some(seed.entry_id.clone());
+        if self.autoplay_added.contains(&seed.entry_id) && !self.autoplay_next.is_empty() {
+            self.add_autoplay_song().await;
+            return;
+        }
+        // Someone queued this song: its radio starts a new list.
+        self.autoplay_next.clear();
+        // The app finds the song by its own ID when anyone has it.
+        self.with_found(std::slice::from_mut(&mut seed));
+        debug!(entry_id = %seed.entry_id, "Autoplay: asking for the last song's radio");
+        let bridge = self.bridge.clone();
+        let results = self.recommended_tx.clone();
+        tokio::spawn(async move {
+            let entry_id = seed.entry_id.clone();
+            let recommended = bridge.recommend(seed).await;
+            let _ = results.send((entry_id, recommended));
+        });
+    }
+
+    /// Autoplay is this client's to do: it hosts, its user has autoplay on,
+    /// it follows the session, and the song isn't on repeat (it never ends).
+    fn autoplay_applies(&self) -> bool {
+        self.autoplay
+            && self.is_host()
+            && self.sync == SyncState::Synced
+            && self.mirror.repeat == RepeatMode::Off
+    }
+
+    /// The radio list for `seed` arrived: play on from it if that song is
+    /// still the last one.
+    async fn on_recommended(&mut self, seed: String, recommended: Result<Vec<TrackDescriptor>>) {
+        let tracks = match recommended {
+            Ok(tracks) => tracks,
+            Err(error) => {
+                debug!(%error, "Autoplay: the music app has no radio for the song");
+                return;
+            }
+        };
+        if self.autoplay_seed.as_ref() != Some(&seed) {
+            return; // turned off and on again: a newer request is on its way
+        }
+        self.autoplay_next = tracks.into();
+        self.add_autoplay_song().await;
+    }
+
+    /// Add the list's next song after the last one, if that is still the
+    /// last one and autoplay still applies.
+    async fn add_autoplay_song(&mut self) {
+        let still_last =
+            self.mirror.queue.len() == 1 && self.mirror.current_entry_id == self.autoplay_seed;
+        if !self.autoplay_applies() || !still_last {
+            return; // someone queued something meanwhile, or moved on
+        }
+        let Some(track) = self.autoplay_next.pop_front() else {
+            debug!("Autoplay: the radio list is empty");
+            return;
+        };
+        // The last song may have finished while the app was asked (a short
+        // one, or hosting began near its end): then go on to the new one.
+        let ended = self.last_song_ended();
+        let entry = QueueEntry {
+            entry_id: Uuid::new_v4().to_string(),
+            track,
+            added_by: None,
+        };
+        info!(title = %entry.track.title, "Autoplay: adding a song after the last");
+        let entry_id = entry.entry_id.clone();
+        self.autoplay_added.insert(entry_id.clone());
+        if let Err(error) = self
+            .submit_own(SessionOperation::QueueInsert { entry, index: 1 })
+            .await
+        {
+            debug!(%error, "Autoplay: adding the song failed");
+            return;
+        }
+        if ended {
+            if let Err(error) = self
+                .submit_own(SessionOperation::PlaybackAdvance {
+                    target_entry_id: entry_id,
+                    position_ms: 0,
+                    is_playing: true,
+                })
+                .await
+            {
+                debug!(%error, "Autoplay: moving on to the added song failed");
+            }
+        }
+    }
+
+    /// The user switched autoplay on or off, in their music app or in
+    /// Attune. Off while
+    /// they host, the songs autoplay added that haven't started leave the
+    /// queue; on, the last song's radio is asked for.
+    async fn on_autoplay_setting(&mut self, enabled: bool) {
+        if self.autoplay == enabled {
+            return;
+        }
+        self.autoplay = enabled;
+        self.autoplay_seed = None;
+        self.autoplay_next.clear();
+        if !enabled && self.is_host() {
+            let upcoming: Vec<String> = self
+                .mirror
+                .queue
+                .iter()
+                .skip(1)
+                .filter(|entry| self.autoplay_added.contains(&entry.entry_id))
+                .map(|entry| entry.entry_id.clone())
+                .collect();
+            for entry_id in upcoming {
+                if let Err(error) = self
+                    .submit_own(SessionOperation::QueueRemove { entry_id })
+                    .await
+                {
+                    debug!(%error, "Autoplay: removing an added song failed");
+                }
+            }
+        }
+        self.publish();
+    }
+
+    /// The music app played a song of its own after the session's last
+    /// one (its autoplay), and the adapter paused it. Put the session's
+    /// song back as an app with autoplay off shows it: ended, paused. The
+    /// session pauses there too if it still plays.
+    async fn on_own_autoplay(&mut self) {
+        if self.sync != SyncState::Synced || self.mirror.queue.is_empty() {
+            return; // not following: what the app plays is the user's
+        }
+        let mut state = state::at_time(&self.mirror, self.server_now());
+        let ended = self
+            .target_duration_of_current()
+            .is_some_and(|duration| state.playback.position_ms + SONG_END_SLACK_MS >= duration);
+        debug!(
+            ended,
+            "The music app's own autoplay took over; putting the session back"
+        );
+        if ended && state.playback.is_playing {
+            state.playback.is_playing = false;
+            if self.can_control() {
+                let pause = SessionOperation::PlaybackSetPlaying { is_playing: false };
+                if let Err(error) = self.submit_own(pause).await {
+                    debug!(%error, "Pausing the ended session failed");
+                }
+            }
+        }
+        state.playback.position_captured_at_ms = now_ms();
+        let mut snapshot = SessionSnapshot {
+            protocol_version: PROTOCOL_VERSION,
+            session_id: self.session_id.clone(),
+            revision: self.applied,
+            updated_at_ms: self.server_now(),
+            state,
+        };
+        self.with_found(&mut snapshot.state.queue);
+        match self.bridge.apply_snapshot(&snapshot).await {
+            Ok(outcome) => {
+                self.unavailable = outcome.unavailable_entry_ids.into_iter().collect();
+            }
+            Err(error) => {
+                debug!(%error, "Putting the session's song back failed; resyncing");
+                self.resync().await;
+            }
+        }
+    }
+
+    /// The session stopped at the end of its current song: paused within
+    /// the last few seconds of it, as the apps leave it when the queue ends.
+    fn last_song_ended(&self) -> bool {
+        let Some(duration) = self.target_duration_of_current() else {
+            return false;
+        };
+        !self.mirror.playback.is_playing
+            && state::position_at(&self.mirror, self.server_now()) + SONG_END_SLACK_MS >= duration
     }
 
     /// The provider can't follow for a while (an advertisement), or can
