@@ -41,7 +41,7 @@
     <div class="actions">
       <button
         class="icon-btn"
-        title={app.pinned ? "Unpin: stop keeping on top" : "Pin: keep on top of other windows"}
+        title={app.pinned ? "Unpin" : "Keep on top"}
         aria-pressed={app.pinned}
         onclick={() => app.setPinned(!app.pinned)}
       >

@@ -39,9 +39,8 @@
         {#if person.clientId === status.hostClientId}
           <span
             class="host"
-            title={status.othersCanControl
-              ? "Hosts the session. Everyone can change what's playing."
-              : "Hosts the session. Only they can change what's playing."}>host</span
+            title={status.othersCanControl ? "Everyone can change what's playing" : "Only the host can change what's playing"}
+            >host</span
           >
         {/if}
         {#if person.clientId === status.clientId}<span class="you">you</span>{/if}

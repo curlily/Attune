@@ -45,7 +45,7 @@
   let controlLocked = $derived(app.screen === "jam" && !app.isHost && app.status?.hostClientId != null);
   let controlTitle = $derived(
     controlLocked
-      ? `Only the host's setting counts in a session. ${app.hostName ?? "The host"} is hosting this one.`
+      ? `Set by ${app.hostName ?? "the host"}`
       : undefined,
   );
 
