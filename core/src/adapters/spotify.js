@@ -192,6 +192,17 @@
         return typeof uri === "string" && uri.startsWith("spotify:track:");
     }
 
+    /**
+     * Whether an advertisement plays. Spotify's own player view asks the
+     * same (`item.type === "ad"`, which its state builder sets for a
+     * `spotify:ad:` URI); read from Spotify 1.3.8's code 2026-12-09, not
+     * seen live: the test account has a subscription.
+     */
+    function isAdPlaying(state = player?.getState()) {
+        const item = state?.item;
+        return item?.type === "ad" || (typeof item?.uri === "string" && item.uri.startsWith("spotify:ad:"));
+    }
+
     function toTrackUri(id) {
         return isTrackUri(id) ? id : `spotify:track:${id}`;
     }
@@ -534,6 +545,8 @@
     let suppressLocalChangesUntil = 0;
     // Remote changes are applied one after another.
     let applyChain = Promise.resolve();
+    // Whether the runtime was last told an advertisement plays.
+    let interrupted = false;
 
     /**
      * Run `action` as a remote change: nothing Spotify does meanwhile is
@@ -999,7 +1012,7 @@
             throw new TypeError("Invalid Attune music state");
         }
         const calledAt = Date.now();
-        return asRemoteChange(() => {
+        return asRemoteChange(() => unlessAdvertisement(() => {
             const entries = nextState.queue;
             const start = nextState.currentEntryId == null
                 ? 0
@@ -1007,7 +1020,7 @@
             if (start < 0) throw new Error(`Current queue entry was not found: ${nextState.currentEntryId}`);
             // Entries before the current one are history.
             return loadQueue(entries.slice(start), nextState.playback, calledAt);
-        });
+        }));
     }
 
     /**
@@ -1028,7 +1041,33 @@
             throw new TypeError("Invalid Attune operation");
         }
         const calledAt = Date.now();
-        return asRemoteChange(() => applyOperationNow(operation, calledAt));
+        return asRemoteChange(() => unlessAdvertisement(() => applyOperationNow(operation, calledAt)));
+    }
+
+    /**
+     * Run a session change, unless an advertisement plays or starts on the
+     * way. Spotify refuses plays and skips during one ("ad_disallow", in
+     * its code), so a change then would only fail. The runtime steps out
+     * on the interruption and loads the whole session again after it, so
+     * the change is left to that. Told again here, in case the runtime
+     * wasn't listening when the advertisement began.
+     */
+    async function unlessAdvertisement(change) {
+        const skipped = { unavailableEntryIds: [] };
+        if (isAdPlaying()) {
+            reportInterruption(true);
+            return skipped;
+        }
+        try {
+            return await change();
+        } catch (error) {
+            // A refusal for the advertisement may come before the state shows it.
+            const forAd = isAdPlaying() || (String(error?.message).includes("ad_disallow") &&
+                await waitFor(state => isAdPlaying(state), 2_000));
+            if (!forAd) throw error;
+            reportInterruption(true);
+            return skipped;
+        }
     }
 
     async function applyOperationNow(operation, calledAt) {
@@ -1376,7 +1415,30 @@
         return Math.abs(actual - expected) > SEEK_THRESHOLD_MS;
     }
 
+    function reportInterruption(active) {
+        interrupted = active;
+        sendEvent("Interruption", { active, reason: "advertisement" });
+    }
+
+    /**
+     * Advertisements interrupt playback for listeners without a
+     * subscription. The session goes on without this client meanwhile:
+     * tell the runtime, which steps out and rejoins afterwards. Returns
+     * whether one plays.
+     */
+    function noteInterruption() {
+        const active = isAdPlaying();
+        if (active !== interrupted) {
+            reportInterruption(active);
+            // What follows the advertisement isn't the user's doing.
+            if (!active) rebase();
+        }
+        return active;
+    }
+
     function emitLocalChanges() {
+        // Before anything else: an advertisement may begin during a change.
+        if (noteInterruption()) return;
         if (applying > 0 || Date.now() < suppressLocalChangesUntil) {
             rebase();
             return;
@@ -1389,7 +1451,7 @@
             sendEvent("Error", `Could not read Spotify's state: ${error.message}`);
             return;
         }
-        // Not a track (an advertisement, a podcast): wait for music.
+        // Not a track (a podcast, a local file): wait for music.
         if (player.getState()?.item && !view.current) return;
 
         // Spotify's own autoplay took over after the session's last song
@@ -1633,6 +1695,8 @@
     function subscribe() {
         const events = player.getEvents();
         rebase();
+        interrupted = false;
+        noteInterruption();
         removeListeners = ["update", "queue_update"].map(name => events.addListener(name, scheduleEmit));
     }
 

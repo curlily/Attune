@@ -53,6 +53,12 @@ function createSpotify() {
         // to another value) while state and queue still show the old items;
         // the new items follow a moment later.
         stateLagsAfterQueueWrite: false,
+        // An advertisement plays (accounts without a subscription). From
+        // Spotify's code, not seen live: the item is `type: "ad"` with a
+        // `spotify:ad:` URI, and plays and skips are refused meanwhile.
+        ad: false,
+        // The next play is refused and an advertisement starts instead.
+        adOnNextPlay: false,
     };
     let state = null;
     let internal = { queueRevision: 1n, track: null, nextTracks: [], prevTracks: [] };
@@ -95,7 +101,9 @@ function createSpotify() {
         }
         state = {
             timestamp: Date.now(),
-            item: model.current ? decorated(model.current) : null,
+            item: model.ad
+                ? { type: "ad", uri: "spotify:ad:test", uid: "ad-uid", name: "Advertisement", provider: "ad", metadata: { is_advertisement: "true" } }
+                : model.current ? decorated(model.current) : null,
             nextItems: model.next.slice(0, 50).map(decorated),
             previousItems: [],
             isPaused: model.current ? model.isPaused : false,
@@ -120,6 +128,12 @@ function createSpotify() {
     const contextPlayer = {
         async play(request) {
             const { context, options } = request.preparePlayRequest;
+            if (model.adOnNextPlay || model.ad) {
+                model.adOnNextPlay = false;
+                calls.push({ play: "refused" });
+                later(() => { model.ad = true; model.isPaused = false; });
+                return { error: 1, reasons: "ad_disallow" };
+            }
             calls.push({ play: context.uri, paused: Boolean(options.initiallyPaused), seekTo: Number(options.seekTo?.value ?? 0) });
             later(() => {
                 model.current = internalTrack(context.uri, "context", `ctx:${context.uri}`);
@@ -992,4 +1006,63 @@ test("Switching autoplay in Attune switches Spotify's own, and it's reported lik
     await settle();
     assert.equal(spotify.model.autoPlay, false);
     assert.deepEqual(events.filter(event => event.type === "Autoplay").map(event => ({ ...event.data })), [{ enabled: false }]);
+});
+
+test("An advertisement is reported as an interruption; nothing during it is the user's or applied", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    await loadSession(bridge);
+    await settle();
+    const interruptions = () => events.filter(event => event.type === "Interruption").map(event => event.data);
+
+    await spotify.act(model => { model.ad = true; });
+    await settle();
+    assert.deepEqual(interruptions(), [{ active: true, reason: "advertisement" }]);
+    assert.equal(bridge.getState().playback.isPlaying, false, "no track is playing");
+
+    // Nothing Spotify does during the advertisement is the user's doing.
+    await spotify.act(model => { model.positionMs = 20_000; });
+    await settle();
+    assert.deepEqual(operations(events), []);
+
+    // A session change meanwhile is left to the rejoin, and the runtime is
+    // told again in case it missed the start.
+    const before = spotify.calls.length;
+    const outcome = await bridge.applyOperation({ type: "playback.seek", entryId: "session-a", positionMs: 30_000 });
+    assert.deepEqual([...outcome.unavailableEntryIds], []);
+    assert.equal(spotify.calls.length, before, "nothing was asked of Spotify");
+    assert.equal(interruptions().length, 2);
+
+    // Spotify goes on with the next song: not a skip by the user.
+    await spotify.act(model => {
+        model.ad = false;
+        spotify.advance();
+    });
+    await settle();
+    assert.deepEqual(interruptions().map(event => event.active), [true, true, false]);
+    assert.deepEqual(operations(events), []);
+
+    // Afterwards the user's changes count again.
+    await spotify.act(model => { model.isPaused = true; });
+    await settle();
+    assert.deepEqual(operations(events), [{ type: "playback.setPlaying", isPlaying: false }]);
+});
+
+test("An advertisement that starts during a change ends it without an error", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    await loadSession(bridge);
+    await settle();
+
+    spotify.model.adOnNextPlay = true;
+    await bridge.applyOperation({
+        type: "queue.replace",
+        entries: [entry("session-c", "spotify:track:c")],
+        currentEntryId: "session-c",
+    });
+    await settle();
+    assert.ok(spotify.calls.some(call => call.play === "refused"));
+    assert.deepEqual(
+        events.filter(event => event.type === "Interruption").map(event => event.data.active).slice(0, 1),
+        [true],
+    );
+    assert.deepEqual(operations(events), []);
 });

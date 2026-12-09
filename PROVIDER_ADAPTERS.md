@@ -38,7 +38,7 @@ Architecture and the bridge contract are in [BRIDGE_ARCHITECTURE.md](BRIDGE_ARCH
 | Leave dialog | A page that is playing can block its reload with a "Leave site?" dialog | Verified live (YouTube Music) | `install_bridge` confirms `beforeunload` dialogs |
 | Falling behind while buffering | On a slow connection a player buffers while the session plays on. Adapters never take a position read while loading for a seek (that threw everyone back, see YouTube Music), so the client stayed seconds behind and still showed "In sync" | Tested with a fake provider; not yet verified live. TIDAL extrapolates its position from the last play, pause or seek, so a stall may not show in what it reports | The runtime compares positions every second while synced (`check_drift`). Off by more than 2 s for 3 readings shows "N s behind" here and "Catching up" to the others; once the player plays on, one seek to the session's position (at most every 5 s, 3 times per song). Nothing is published |
 | Pauses adding up to a gap | `playback.setPlaying` has no position: the server takes it as of when it accepts the pause, while each app stops wherever its player is | Verified live 2026-11-18 (TIDAL, Spotify, YouTube Music): each pause and play left TIDAL 0.1–0.3 s further behind and Spotify further ahead, 2.3 s apart after four cycles, each under the 2 s drift tolerance | After a pause the runtime moves every app (the one that paused too) to the session's paused position when it is more than 250 ms off (`align_paused_position`); a seek while paused can't be heard. Live after: 0–250 ms on every pause, no growth |
-| Interruptions | Advertisements take over playback for a while | Verified live (YouTube Music) | Adapter sends `Interruption`; the runtime steps out and rejoins after |
+| Interruptions | Advertisements take over playback for a while | Verified live (YouTube Music); Spotify from its code and with a simulated ad, no real one yet | Adapter sends `Interruption`; the runtime steps out and rejoins after |
 | Background timers | While the app's window is hidden and nothing plays, Chromium runs the page's timers once a second (a 25 ms timeout took 1000 ms). Polling loops slow down exactly while a track loads paused. | Verified live (TIDAL; Spotify, **also while playing**, as its sound is native; YouTube Music, where sound from the page lifts it, and selecting a song always starts sound). Hidden for more than 5 minutes, chained timers run **once a minute** (verified live, YouTube Music) | Waits react to the app's own signals, with a 250 ms fallback check: TIDAL store changes (`waitFor`, `holdUntil`); Spotify `update`/`queue_update` events (`watchPlayer`); YouTube Music store changes and `<video>` media events, caught in the capture phase (`watchPage`). Timers remain only for timeouts and stable periods, and the 150–180 ms debounce of local changes |
 | Resuming a new list part-way | A new current song starts at 0 in the session (`queue.replace`), but **Spotify resumes an album or playlist where it was left** (seen 48 s, 164 s and 176 s in). The others then played that far behind, and the next resync (a stale queue edit, a rejoin) threw Spotify back to the session's position: heard as the song restarting, again on every resync | Verified live (Spotify + YouTube Music session), fixed | After a local replace that changes the current song, the runtime compares the provider's position with the session's and attaches where the provider really is to the replace (protocol 2 `playback`, `with_actual_playback`). Covers any provider. Live: Spotify resumed at 1:33, YouTube Music started at 1:34.5, within 20 ms of it |
 | Joining an empty session | A provider that joins a session with an empty queue keeps its own queue. Its later changes (inserts, a play) refer to songs the session doesn't have: the server refused each, each refusal resynced to the empty session, and that **pauses**. Spotify starting a playlist was paused five times in a row and nothing was shared | Verified live (YouTube Music hosting after a reload, Spotify joining), fixed | While the session queue is empty, a local change publishes the provider's whole queue instead (`for_empty_session`), then its position and play state; inserts of entries the session already has are dropped |
@@ -422,13 +422,36 @@ went both ways without echoes; YouTube Music trailed by 0.1–1.2 s.
   Spotify adds once the context is loaded (nine for a 13-song album).
 - **It resumes the context where it was left**, not at 0 (see the shared lessons).
 
+**Advertisements** (from Spotify 1.3.8's code, 2026-12-09; the account has a
+subscription, so no real one has been seen):
+- The player state's `item` is then `{ type: "ad", uri: "spotify:ad:…" }`. Spotify's own
+  now-playing view asks exactly `item?.type === "ad"` (module `53019`); the state builder
+  sets it for `spotify:ad:` URIs, with `metadata.is_advertisement === "true"`.
+- During one, Spotify refuses plays and skips with the reason `ad_disallow`
+  (`PLAY_RESTRICTED` → "skip ads to hear song", `SKIP_TO_NEXT_RESTRICTED`).
+- `AdManagers.inStreamApi.getInStreamAd()` is no help: it stays enabled = false on a
+  subscribed account and isn't cleared when the advertisement ends.
+- The adapter sends `Interruption { active, reason: "advertisement" }` when the item turns
+  into an ad and back (checked first, also while a change is being applied). A session
+  change during an ad does nothing and is told again (in case the runtime missed the
+  start), and so does a change that Spotify refuses with `ad_disallow`. The runtime steps
+  out and loads the whole session again afterwards. What Spotify plays after the ad is
+  not published as the user's.
+- **Simulated live:** the adapter ran beside Attune's in the live client with the
+  PlayerAPI behind a proxy that returned an ad item. It reported the start once, showed
+  nothing playing, skipped a seek without calling Spotify, reported the end, and
+  published no operation.
+- **Left to check with an account without a subscription:** whether an ad shows as one
+  item or a run of them, whether `isPaused`/`timestamp` follow it, how Spotify's queue
+  looks meanwhile, and what plays after it.
+
 **Timings measured:** adapter ready 0.3 s after the reload; a 5-song snapshot 1.0–1.3 s; 72 songs (12 different ones) 2.0 s; a queue edit 130 ms; a skip 50 ms.
 
 ### Open problems
 
 1. **No ISRC.** Spotify's player doesn't carry ISRCs, so tracks it puts into a session have none. Other providers then fall back to title and artist. A metadata lookup (a track GraphQL query or the metadata extension service) could fill it in.
 2. **After the queue ended,** a remote insert or play makes Spotify load the finished song again from the start, while the session thinks it is at its end. Rare, and the next song change fixes it.
-3. **Podcasts, local files and advertisements** aren't tracks. While one plays, nothing is reported. Assumed, not seen live: the test account didn't get ads.
+3. **Podcasts and local files** aren't tracks. While one plays, nothing is reported. Advertisements are handled as interruptions (see above), but haven't been seen live: the test account doesn't get ads.
 4. **Changes from another device** (Spotify Connect) haven't been tested.
 5. **Starting a jam from a playlist** publishes the window of upcoming playlist tracks Spotify shows (about 15–50). As it moves on and shows more, those are published as inserts. Not tested with a session server.
 6. **The local-change suppression is still partly time-based:** 300 ms after a remote change, though the change itself is now waited for. A user action in that window is lost.
