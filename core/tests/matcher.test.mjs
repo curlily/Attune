@@ -39,6 +39,10 @@ const SAME = [
     ["radio edit", song("Levels (Radio Edit)", ["Avicii"]), song("Levels", ["Avicii"])],
     ["same remix", song("Dancin - Krono Remix (Official Video) (feat. Luvli)", ["Aaron Smith"]), song("Dancin (feat. Luvli) - Krono Remix", ["Aaron Smith", "Luvli"])],
     ["names in two scripts, same length", song("Lemon", ["米津玄師"], { durationMs: 255_000 }), song("Lemon", ["Kenshi Yonezu"], { durationMs: 255_500 })],
+    // Seen live (2026-12-09): a name with no letters matched nothing.
+    ["a name of symbols only", song(".", ["Artist"]), song(".", ["Artist"])],
+    ["symbols with a remaster tag", song("? - 2011 Remaster", ["Artist"]), song("?", ["Artist"])],
+    ["an ellipsis written two ways", song("…", ["Artist"]), song("...", ["Artist"])],
 ];
 
 // Different recordings or songs that look alike.
@@ -56,6 +60,8 @@ const DIFFERENT = [
     ["another part", song("Love Me", ["Artist"]), song("Love Me (Part 2)", ["Artist"])],
     ["names in two scripts, other length", song("Lemon", ["米津玄師"], { durationMs: 255_000 }), song("Lemon", ["Lemon Demon"], { durationMs: 180_000 })],
     ["Taylor's Version", song("Love Story", ["Taylor Swift"]), song("Love Story (Taylor's Version)", ["Taylor Swift"])],
+    ["other symbols", song(".", ["Artist"]), song("?", ["Artist"])],
+    ["a song with words against symbols", song(".", ["Artist"]), song("Some Song", ["Artist"])],
 ];
 
 for (const [name, source, candidate] of SAME) {

@@ -84,6 +84,11 @@ const NOTICE_CAPACITY: usize = 32;
 /// A song moving on within this much of its end finished on its own (not a
 /// skip). Matches the server's allowance.
 const SONG_END_SLACK_MS: u64 = 5_000;
+/// This long after a song's end, a client that can't play it moves the
+/// session on itself: the ones that can would have by now.
+const OVERDUE_GRACE: Duration = Duration::from_secs(5);
+/// How often such a client tries, should the server not take it.
+const OVERDUE_RETRY: Duration = Duration::from_secs(10);
 /// Tell the user at most this often that a change of theirs was undone.
 const REFUSAL_NOTICE_EVERY: Duration = Duration::from_secs(20);
 const COMMAND_CAPACITY: usize = 8;
@@ -541,6 +546,12 @@ struct Worker<B> {
     sync: SyncState,
     /// Entry the provider couldn't play while waiting for the next song.
     waiting_for: Option<String>,
+    /// The song this client waits out, and when it first saw it over (the
+    /// session's position stops at a song's length, so it can't tell).
+    overdue_since: Option<(String, Instant)>,
+    /// When this client last moved the session on past a song it couldn't
+    /// play (`end_overdue_song`).
+    overdue_attempt: Option<Instant>,
     /// Whether to return to SteppedOut after a reconnect.
     stepped_out_before_reconnect: bool,
     unavailable: HashSet<String>,
@@ -647,6 +658,8 @@ impl<B: ProviderBridge> Worker<B> {
             pending: BTreeMap::new(),
             sync,
             waiting_for: None,
+            overdue_since: None,
+            overdue_attempt: None,
             stepped_out_before_reconnect: false,
             unavailable: HashSet::new(),
             deferred: HashSet::new(),
@@ -738,7 +751,11 @@ impl<B: ProviderBridge> Worker<B> {
         drift_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let leave_reply = loop {
             let flow = tokio::select! {
-                _ = drift_check.tick() => { self.check_drift().await; Flow::Continue }
+                _ = drift_check.tick() => {
+                    self.check_drift().await;
+                    self.end_overdue_song().await;
+                    Flow::Continue
+                }
                 command = commands.recv() => match command {
                     None => break None, // handle dropped: close without leaving
                     Some(Command::Leave(reply)) => break Some(reply),
@@ -1748,6 +1765,72 @@ impl<B: ProviderBridge> Worker<B> {
         self.notify(Notice::SongUnavailable { title });
         // Don't keep playing something else while the others hear this song.
         let _ = self.bridge.apply_operation(&pause()).await;
+    }
+
+    /// While waiting out a song this provider can't play: once the
+    /// session's clock is past its end and nobody who can play it moved
+    /// on, move on as its end would have. Otherwise one client going quiet
+    /// holds everyone (seen live 2026-12-09: the host, the only one who
+    /// could play the song, stopped following; the others waited 8 minutes
+    /// until someone removed it). The server takes a song end from anyone.
+    async fn end_overdue_song(&mut self) {
+        if self.sync != SyncState::WaitingForNextSong
+            || self.mirror.current_entry_id != self.waiting_for
+            || !self.mirror.playback.is_playing
+        {
+            return;
+        }
+        let (Some(current), Some(duration)) = (
+            self.mirror.current_entry_id.clone(),
+            self.target_duration_of_current(),
+        ) else {
+            return;
+        };
+        if state::position_at(&self.mirror, self.server_now()) < duration {
+            self.overdue_since = None;
+            return;
+        }
+        let since = match &self.overdue_since {
+            Some((entry_id, at)) if *entry_id == current => *at,
+            _ => {
+                let now = Instant::now();
+                self.overdue_since = Some((current.clone(), now));
+                now
+            }
+        };
+        if since.elapsed() < OVERDUE_GRACE {
+            return;
+        }
+        if self
+            .overdue_attempt
+            .is_some_and(|at| at.elapsed() < OVERDUE_RETRY)
+        {
+            return;
+        }
+        let operation = if self.mirror.repeat == RepeatMode::One {
+            // Repeat one: the song starting over is how it ends.
+            SessionOperation::PlaybackSeek {
+                entry_id: current,
+                position_ms: 0,
+            }
+        } else if let Some(next) = self.mirror.queue.get(1) {
+            SessionOperation::PlaybackAdvance {
+                target_entry_id: next.entry_id.clone(),
+                position_ms: 0,
+                is_playing: true,
+            }
+        } else {
+            return; // the last song: nothing to move on to
+        };
+        self.overdue_attempt = Some(Instant::now());
+        info!(session_id = %self.session_id, "The song is over and nobody moved on; moving on");
+        if self.submit_local(operation).await
+            && self.sync == SyncState::WaitingForNextSong
+            && self.mirror.current_entry_id != self.waiting_for
+        {
+            info!(session_id = %self.session_id, "Session moved on; rejoining");
+            self.resync().await;
+        }
     }
 
     // -----------------------------------------------------------------------

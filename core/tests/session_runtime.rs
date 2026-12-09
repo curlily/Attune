@@ -1880,3 +1880,52 @@ async fn a_session_that_already_ran_out_moves_on_to_the_autoplay_song() {
     assert_eq!(state.queue.len(), 1);
     assert!(state.playback.is_playing);
 }
+
+#[tokio::test]
+async fn a_song_only_a_quiet_listener_can_play_is_moved_past_once_it_is_over() {
+    // Seen live (2026-12-09): the host was the only one who could play the
+    // song and stopped following; the others waited until someone removed
+    // it. Here A, the host, has the song but never moves on.
+    let server = TestServer::start().await;
+    let a_provider = FakeProvider::new(&[]);
+    let mut over = music(&["s2", "s3"]);
+    over.playback.position_ms = 204_000; // of 200 s
+    *a_provider.state.lock().unwrap() = over;
+    let mut a_config = config(&server, "a");
+    a_config.others_can_control = false;
+    let a = SessionRuntime::create(a_provider.clone(), a_config)
+        .await
+        .expect("create");
+    let b_provider = FakeProvider::new(&["x1"]);
+    b_provider.missing("s2");
+    let b = SessionRuntime::join(
+        b_provider.clone(),
+        config(&server, "b"),
+        a.credentials().clone(),
+    )
+    .await
+    .expect("join");
+
+    sync_is(&b, SyncState::WaitingForNextSong).await;
+    // Its end gets a moment first: those who can play it move on then.
+    eventually_within(Duration::from_secs(10), "B moves everyone on to s3", || {
+        a_provider.current().as_deref() == Some("s3")
+    })
+    .await;
+    sync_is(&b, SyncState::Synced).await;
+    assert_eq!(b_provider.current().as_deref(), Some("s3"));
+}
+
+#[tokio::test]
+async fn a_song_only_others_can_play_is_waited_out_while_it_lasts() {
+    let s = session(&["s2"]).await;
+    let session_id = s.a.credentials().code.clone();
+    s.a_provider.local(advance("s2"));
+    sync_is(&s.b, SyncState::WaitingForNextSong).await;
+    let sequence = s.server.sequence(&session_id);
+
+    // s2 has 200 s to go: B doesn't move anyone on.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    assert_eq!(s.server.sequence(&session_id), sequence);
+    assert_eq!(s.a_provider.current().as_deref(), Some("s2"));
+}

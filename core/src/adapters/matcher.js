@@ -171,7 +171,14 @@ globalThis.__ATTUNE_MATCHER__ = (() => {
             else if (VERSION_WORDS.test(words) && !/^(?:from|taken from)\b/.test(words)) versions.push(words);
             else subtitles.push(words);
         }
-        const nameWords = titleWords([name, ...nameParts].join(" "));
+        let nameWords = titleWords([name, ...nameParts].join(" "));
+        // A name of symbols only (".", "?", "…") has no
+        // words, and an empty name matched nothing, not even itself (seen
+        // live 2026-12-09: TIDAL couldn't play "."). Keep it as written.
+        if (!nameWords.length) {
+            const symbols = [name, ...nameParts].join("").normalize("NFKC").replace(/\s+/g, "");
+            if (symbols) nameWords = [symbols];
+        }
         return { name: nameWords.join(" "), words: nameWords, featured, versions: versions.sort(), subtitles };
     }
 
