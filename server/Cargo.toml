@@ -3,7 +3,7 @@ name = "attune-server"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
-description = "Attune session relay: an in-memory WebSocket server around attune-protocol's coordinator."
+description = "Attune's relay as a native WebSocket server, for local use and tests."
 
 [lib]
 name = "attune_server"
@@ -14,17 +14,17 @@ name = "attune-server"
 path = "src/main.rs"
 
 [dependencies]
-attune-protocol = { path = "../protocol" }
+attune-relay = { path = "../relay" }
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "ws"] }
 futures-util.workspace = true
-serde_json.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
-uuid.workspace = true
 
 [dev-dependencies]
 # Tests drive the server with the real desktop client.
 attune-core = { path = "../core" }
+attune-protocol = { path = "../protocol" }
+serde_json.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tokio-tungstenite.workspace = true

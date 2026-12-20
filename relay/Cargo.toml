@@ -1,0 +1,14 @@
+[package]
+name = "attune-relay"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Attune's relay logic without I/O: sessions, seats, join codes and limits, shared by the native server and the Cloudflare Worker."
+
+# Keep this crate free of I/O, runtimes and clocks: it also runs as
+# WebAssembly, where `Instant` and `SystemTime` panic.
+[dependencies]
+attune-protocol = { path = "../protocol" }
+serde_json.workspace = true
+tracing.workspace = true
+uuid.workspace = true

@@ -25,6 +25,8 @@ dist-ssr
 
 # Rust build output
 /target
+/worker/build
+/worker/.wrangler
 
 # Browser profile for YouTube Music (holds the Google sign-in)
 /EdgeProfile/

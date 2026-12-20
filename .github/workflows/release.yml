@@ -6,6 +6,7 @@
 #                                       against the public key in tauri.conf.json)
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password (may be empty)
 #   ATTUNE_DEFAULT_SERVER_URL           the relay the app connects to by default
+#   ATTUNE_PREVIOUS_SERVER_URLS         optional: its old addresses, comma-separated
 name: Release
 
 on:
@@ -74,6 +75,7 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
           ATTUNE_DEFAULT_SERVER_URL: ${{ secrets.ATTUNE_DEFAULT_SERVER_URL }}
+          ATTUNE_PREVIOUS_SERVER_URLS: ${{ secrets.ATTUNE_PREVIOUS_SERVER_URLS }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: Attune ${{ github.ref_name }}

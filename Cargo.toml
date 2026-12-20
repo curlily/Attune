@@ -1,5 +1,5 @@
 [workspace]
-members = ["protocol", "core", "server", "src-tauri"]
+members = ["protocol", "core", "relay", "server", "worker", "src-tauri"]
 resolver = "2"
 
 [workspace.dependencies]

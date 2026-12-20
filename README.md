@@ -160,7 +160,9 @@ code, but no rejoin secrets or server address.
 |---|---|
 | `protocol/` (`attune-protocol`) | The session protocol: data model, WebSocket messages, pure state transitions, and the coordinator that decides what's accepted. No I/O. |
 | `core/` (`attune-core`) | Desktop library: the CDP bridge into music apps (`BridgeController`), the JavaScript provider adapters, the WebSocket client and the session runtime. |
-| `server/` (`attune-server`) | The relay: a small in-memory WebSocket server around the coordinator. |
+| `relay/` (`attune-relay`) | The relay's logic: sessions, seats, join codes and limits around the coordinator. No I/O. |
+| `worker/` (`attune-worker`) | The public relay: `attune-relay` on Cloudflare. |
+| `server/` (`attune-server`) | `attune-relay` as a native WebSocket server, for local use and tests. |
 | `src-tauri/`, `src/` | The Tauri desktop app: commands, settings, tray, overlay and Discord (Rust); the UI (Svelte 5 + Vite). |
 
 [BRIDGE_ARCHITECTURE.md](BRIDGE_ARCHITECTURE.md) explains the provider bridge,
@@ -217,65 +219,41 @@ time: an Actions secret for releases, and for local builds the git-ignored
 
 ```toml
 [env]
-ATTUNE_DEFAULT_SERVER_URL = "ws://<relay>:8787/ws"
+ATTUNE_DEFAULT_SERVER_URL = "wss://<relay>/ws"
 ```
 
 Without it, builds use a local relay (`ws://127.0.0.1:8787/ws`).
 
+The address is also saved in each user's settings. After moving the relay, put
+the old address in `ATTUNE_PREVIOUS_SERVER_URLS` (same places, comma-separated):
+the next version then switches apps that still have it, and leaves relays people
+chose themselves alone.
+
 #### Deploying
 
-The public relay runs as a systemd user service, `attune`
-([`server/deploy/attune.service`](server/deploy/attune.service)), with lingering
-enabled so it starts at boot and restarts after a crash. Its address stays out of
-the repository: the deploy script reads `ATTUNE_HOST=user@host` from the
-environment or the git-ignored `scripts/deploy.env`. From Git Bash, after
-committing:
+The public relay runs on Cloudflare's free plan: [`worker/`](worker/) is a Worker
+that passes every WebSocket to one Durable Object, which holds the sessions in
+memory. It speaks `wss://` and needs no server to look after. From `worker/`:
 
 ```sh
-scripts/deploy.sh            # deploy HEAD
-scripts/deploy.sh rollback   # put the previous binary back
+npx wrangler@4 login        # once
+npx wrangler@4 deploy       # prints the address; clients use wss://<address>/ws
+npx wrangler@4 rollback     # back to the previous version
+npx wrangler@4 tail         # live log
 ```
 
-It uploads the committed files, builds `attune-server` on the host while the old
-one keeps running, installs the service file, keeps the old binary as
-`attune-server.prev`, restarts the service and checks `/healthz`. The deployed
-commit is recorded in `~/attune/DEPLOYED_COMMIT`. Restarting ends every session.
+The build needs `rustup target add wasm32-unknown-unknown`. Check a deployed relay
+with `cargo run -p attune-core --example remote_check -- wss://<address>/ws`.
 
-```sh
-systemctl --user status attune
-tail -f ~/attune/server.log
-```
+Deploying ends every session, and so does Cloudflare restarting the object, which
+it does now and then. The settings above except `ATTUNE_BIND` and `RUST_LOG` work
+as [variables](https://developers.cloudflare.com/workers/configuration/environment-variables/)
+in `worker/wrangler.toml`. The free plan's limits are per day: 100,000 requests (a
+connection is one, and so are 20 messages from clients) and 13,000 GB-seconds (the
+object uses at most 10,800).
 
-Any host with Rust (`rustup`) works; for start at boot, run
-`loginctl enable-linger <user>`.
-
-#### TLS with Cloudflare Tunnel
-
-The server speaks plain `ws://`. A tunnel adds TLS (`wss://`) and a public
-hostname without opening ports; keep `ATTUNE_BIND` on `127.0.0.1` then.
-
-```sh
-cloudflared tunnel login
-cloudflared tunnel create attune
-cloudflared tunnel route dns attune attune.example.com
-```
-
-`~/.cloudflared/config.yml`:
-
-```yaml
-tunnel: attune
-credentials-file: /path/to/<tunnel-id>.json
-ingress:
-  - hostname: attune.example.com
-    service: http://127.0.0.1:8787
-  - service: http_status:404
-```
-
-Run it with `cloudflared tunnel run attune`; clients use
-`wss://attune.example.com/ws`. For a quick test without a domain,
-`cloudflared tunnel --url http://127.0.0.1:8787` gives a temporary
-`wss://<random-name>.trycloudflare.com/ws`. Cloudflare drops idle WebSockets
-after about 100 seconds; the client pings every 30, so sessions stay open.
+`npx wrangler@4 dev` runs it locally, on the same port as `attune-server`;
+[`worker/test.mjs`](worker/test.mjs) tests it.
 
 ### Releases
 
@@ -303,6 +281,7 @@ The repository needs these Actions secrets:
 | `TAURI_SIGNING_PRIVATE_KEY` | The update signing key (`npx tauri signer generate`) |
 | `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | Its password (empty if it has none) |
 | `ATTUNE_DEFAULT_SERVER_URL` | The relay release builds connect to by default |
+| `ATTUNE_PREVIOUS_SERVER_URLS` | Optional: its old addresses, which the app replaces in saved settings |
 
 Keep a backup of the signing key: without it, installed copies can't update and
 would have to install the next version by hand.

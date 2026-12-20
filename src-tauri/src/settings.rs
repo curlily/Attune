@@ -25,6 +25,13 @@ pub const DEFAULT_SERVER_URL: &str = match option_env!("ATTUNE_DEFAULT_SERVER_UR
     Some(url) => url,
     None => "ws://127.0.0.1:8787/ws",
 };
+/// Addresses the default relay had before (comma-separated), from
+/// `ATTUNE_PREVIOUS_SERVER_URLS` at build time like the one above. Settings
+/// files hold the address, so saved ones have to be moved along.
+const PREVIOUS_SERVER_URLS: &str = match option_env!("ATTUNE_PREVIOUS_SERVER_URLS") {
+    Some(urls) => urls,
+    None => "",
+};
 /// Upper end of the listening offset setting.
 pub const MAX_LISTENING_OFFSET_MS: u32 = 1_000;
 /// How long a notification can stay up, in ms.
@@ -251,23 +258,45 @@ impl std::fmt::Debug for RejoinInfo {
     }
 }
 
+/// Whether `url` is one of `previous`, the default relay's old addresses.
+fn is_previous(url: &str, previous: &str) -> bool {
+    previous
+        .split(',')
+        .map(str::trim)
+        .any(|old| !old.is_empty() && old != DEFAULT_SERVER_URL && old == url)
+}
+
 /// Reads and writes the files in one folder.
 #[derive(Debug, Clone)]
 pub struct Store {
     dir: PathBuf,
+    previous_server_urls: &'static str,
 }
 
 impl Store {
     pub fn new(dir: PathBuf) -> Self {
-        Self { dir }
+        Self {
+            dir,
+            previous_server_urls: PREVIOUS_SERVER_URLS,
+        }
     }
 
     /// Saved settings, or defaults if there are none or they can't be read
     /// (a broken file shouldn't stop the app from starting). New defaults
-    /// such as the client ID are saved right away so they stay stable.
+    /// such as the client ID are saved right away so they stay stable. A
+    /// saved address the default relay has moved away from becomes the
+    /// current one; a relay the user picked stays.
     pub fn load_settings(&self) -> Settings {
-        match read_json(&self.dir.join(SETTINGS_FILE)) {
-            Ok(Some(settings)) => settings,
+        match read_json::<Settings>(&self.dir.join(SETTINGS_FILE)) {
+            Ok(Some(mut settings)) => {
+                if is_previous(&settings.server_url, self.previous_server_urls) {
+                    settings.server_url = DEFAULT_SERVER_URL.to_owned();
+                    if let Err(error) = self.save_settings(&settings) {
+                        warn!(%error, "Could not save the relay's new address");
+                    }
+                }
+                settings
+            }
             Ok(None) => {
                 let settings = Settings::default();
                 if let Err(error) = self.save_settings(&settings) {
@@ -286,8 +315,12 @@ impl Store {
         write_json(&self.dir.join(SETTINGS_FILE), settings)
     }
 
+    /// The saved seat, unless it was on a relay that is gone.
     pub fn load_rejoin(&self) -> Option<RejoinInfo> {
-        read_json(&self.dir.join(REJOIN_FILE)).ok().flatten()
+        read_json::<RejoinInfo>(&self.dir.join(REJOIN_FILE))
+            .ok()
+            .flatten()
+            .filter(|saved| !is_previous(&saved.server_url, self.previous_server_urls))
     }
 
     pub fn save_rejoin(&self, info: &RejoinInfo) -> io::Result<()> {
@@ -400,6 +433,40 @@ mod tests {
             assert!(settings.apply(update).is_err());
             assert_eq!(settings, before);
         }
+    }
+
+    #[test]
+    fn saved_addresses_follow_the_default_relay_but_not_a_chosen_one() {
+        let (mut store, dir) = store();
+        store.previous_server_urls = "ws://old.example/ws, ws://older.example/ws";
+        let save = |store: &Store, url: &str| {
+            let settings = Settings {
+                server_url: url.to_owned(),
+                ..Settings::default()
+            };
+            store.save_settings(&settings).expect("save");
+            store
+                .save_rejoin(&RejoinInfo {
+                    server_url: url.to_owned(),
+                    code: "KWPZ".to_owned(),
+                    rejoin_secret: "s3cr3t".to_owned(),
+                })
+                .expect("save");
+        };
+
+        for old in ["ws://old.example/ws", "ws://older.example/ws"] {
+            save(&store, old);
+            assert_eq!(store.load_settings().server_url, DEFAULT_SERVER_URL);
+            assert_eq!(store.load_rejoin(), None);
+        }
+        // Written back, so it holds without the list too.
+        store.previous_server_urls = "";
+        assert_eq!(store.load_settings().server_url, DEFAULT_SERVER_URL);
+
+        save(&store, "wss://mine.example/ws");
+        assert_eq!(store.load_settings().server_url, "wss://mine.example/ws");
+        assert!(store.load_rejoin().is_some());
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

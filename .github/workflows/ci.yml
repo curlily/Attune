@@ -38,3 +38,35 @@ jobs:
       - run: cargo test --workspace
       - run: npm test
       - run: npm run check
+
+  # The public relay, in Cloudflare's own runtime.
+  worker:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: worker
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Start the Worker
+        run: |
+          npx --yes wrangler@4 dev --var ATTUNE_RECONNECT_GRACE_SECS:1 --var ATTUNE_JOIN_ATTEMPTS_PER_MINUTE:3 > dev.log 2>&1 &
+          for _ in $(seq 600); do
+            curl -sf http://127.0.0.1:8787/healthz && exit 0
+            kill -0 $! 2>/dev/null || break
+            sleep 1
+          done
+          cat dev.log
+          exit 1
+
+      - run: node --test test.mjs

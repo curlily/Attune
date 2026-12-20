@@ -1,0 +1,19 @@
+[package]
+name = "attune-worker"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+description = "Attune's public relay: attune-relay on Cloudflare, in one Durable Object."
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+attune-relay = { path = "../relay" }
+futures-util.workspace = true
+tracing.workspace = true
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt"] }
+# Random IDs from the browser-style crypto API instead of the operating system.
+uuid = { workspace = true, features = ["js"] }
+wasm-bindgen-futures = "0.4"
+worker = "0.9.0"

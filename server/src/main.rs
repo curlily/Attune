@@ -10,7 +10,7 @@
 //!   address, so raise it there.
 //! - `RUST_LOG` for log filtering, default `info`.
 
-use std::{env, error::Error, process::ExitCode, time::Duration};
+use std::{env, error::Error, process::ExitCode};
 
 use attune_server::{ServerConfig, serve};
 use tokio::net::TcpListener;
@@ -18,16 +18,6 @@ use tracing::{error, info};
 use tracing_subscriber::EnvFilter;
 
 const DEFAULT_BIND: &str = "127.0.0.1:8787";
-
-fn env_number<T: std::str::FromStr>(name: &str) -> Result<Option<T>, String> {
-    match env::var(name) {
-        Ok(value) => value
-            .parse()
-            .map(Some)
-            .map_err(|_| format!("{name} must be a number, got {value:?}")),
-        Err(_) => Ok(None),
-    }
-}
 
 fn bind_address() -> Result<String, String> {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -44,26 +34,9 @@ fn bind_address() -> Result<String, String> {
     }
 }
 
-fn config() -> Result<ServerConfig, String> {
-    let mut config = ServerConfig::default();
-    if let Some(value) = env_number("ATTUNE_MAX_SESSIONS")? {
-        config.max_sessions = value;
-    }
-    if let Some(value) = env_number("ATTUNE_MAX_PARTICIPANTS")? {
-        config.max_participants = value;
-    }
-    if let Some(seconds) = env_number("ATTUNE_RECONNECT_GRACE_SECS")? {
-        config.reconnect_grace = Duration::from_secs(seconds);
-    }
-    if let Some(value) = env_number("ATTUNE_JOIN_ATTEMPTS_PER_MINUTE")? {
-        config.join_attempts_per_minute = value;
-    }
-    Ok(config)
-}
-
 async fn run() -> Result<(), Box<dyn Error>> {
     let bind = bind_address()?;
-    let config = config()?;
+    let config = ServerConfig::from_vars(|name| env::var(name).ok())?;
     let listener = TcpListener::bind(&bind).await?;
     info!(
         address = %listener.local_addr()?,

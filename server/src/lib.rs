@@ -1,24 +1,18 @@
 //! Attune session relay.
 //!
-//! A small WebSocket server that keeps sessions in memory and delegates every
-//! decision (sequencing, acceptance, participants, skipping unplayable songs)
-//! to `attune_protocol::coordinator::SessionCoordinator`. This crate only
-//! accepts connections, routes messages and enforces resource limits.
+//! The native WebSocket server around `attune_relay`, which holds the sessions
+//! and makes every decision. This crate only accepts connections and passes
+//! text back and forth. The public relay runs the same logic on Cloudflare
+//! (`worker/`); this one is for local use and tests.
 //!
 //! Endpoints:
 //! - `GET /ws`: WebSocket; the first message must be `session.create` or
 //!   `session.join`.
 //! - `GET /healthz`: returns `ok` (for tunnels and uptime monitors).
-//!
-//! Sessions are lost on restart by design (v1 has no persistence). A session
-//! ends when its last participant leaves or its reconnect grace period
-//! expires.
 
 mod connection;
-mod hub;
-mod limiter;
 
-use std::{net::SocketAddr, sync::Arc, time::Duration};
+use std::{net::SocketAddr, sync::Arc};
 
 use axum::{
     Router,
@@ -29,45 +23,19 @@ use axum::{
 };
 use tokio::net::TcpListener;
 
-use crate::hub::Hub;
+use crate::connection::Hub;
 
-#[derive(Debug, Clone)]
-pub struct ServerConfig {
-    /// Concurrent sessions; further creates get `serverBusy`.
-    pub max_sessions: usize,
-    /// Participants per session, including disconnected ones in their grace period.
-    pub max_participants: usize,
-    /// How long a disconnected participant keeps its seat.
-    pub reconnect_grace: Duration,
-    /// Time allowed for the first (create/join) message.
-    pub handshake_timeout: Duration,
-    /// Largest accepted WebSocket message.
-    pub max_message_bytes: usize,
-    /// Failed join attempts allowed per IP address per minute (also the
-    /// burst size). Join codes are short, so this is what stops guessing.
-    pub join_attempts_per_minute: u32,
-}
-
-impl Default for ServerConfig {
-    fn default() -> Self {
-        Self {
-            max_sessions: 100,
-            max_participants: 16,
-            reconnect_grace: Duration::from_secs(60),
-            handshake_timeout: Duration::from_secs(10),
-            max_message_bytes: 1024 * 1024,
-            join_attempts_per_minute: 10,
-        }
-    }
-}
+pub use attune_relay::RelayConfig as ServerConfig;
 
 /// The HTTP application. It needs the peer address, so serve it with
 /// `into_make_service_with_connect_info::<SocketAddr>()`, as [`serve`] does.
 pub fn app(config: ServerConfig) -> Router {
+    let hub = Arc::new(Hub::new(config));
+    hub.spawn_expiry();
     Router::new()
         .route("/healthz", get(|| async { "ok" }))
         .route("/ws", get(websocket))
-        .with_state(Arc::new(Hub::new(config)))
+        .with_state(hub)
 }
 
 /// Serve until `shutdown` completes.
