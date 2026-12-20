@@ -201,21 +201,10 @@ interface PlayState {
   track: { cover_url: string | null } | null;
 }
 
-// Server refusals people run into, in plain words. Commands reject with the
-// full technical cause chain, which names the error code.
-const FRIENDLY: [string, string][] = [
-  ["(InvalidCredentials)", "There's no session with that code. Check the letters and try again."],
-  ["(RateLimited)", "Too many tries. Try again in a minute."],
-  ["(SessionFull)", "That session is full."],
-  ["(ServerBusy)", "The server is busy right now. Try again later."],
-  ["(UnsupportedVersion)", "This version of Attune is too old or too new for the server."],
-];
-
-/** A message for the user from a rejected command. */
+/** A message for the user from a rejected command. Rust words them (see
+ *  src-tauri/src/error.rs); anything else is a fault in this page. */
 export function errorText(error: unknown): string {
-  const text =
-    typeof error === "string" ? error : error instanceof Error ? error.message : "Something went wrong.";
-  return FRIENDLY.find(([code]) => text.includes(code))?.[1] ?? text;
+  return typeof error === "string" ? error : "Something went wrong. Try again.";
 }
 
 export const api = {
@@ -263,6 +252,8 @@ export const api = {
   saveLog: () => invoke<string>("save_log"),
   /** Show a sample notification on the overlay, whatever is in front. */
   testOverlay: () => invoke<void>("test_overlay"),
+  /** Open a website in the user's browser. */
+  openUrl: (url: string) => invoke<void>("plugin:opener|open_url", { url }),
 };
 
 export const events = {

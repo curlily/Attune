@@ -1,8 +1,9 @@
-//! Tray icon: the app icon with a status dot, and a small menu.
+//! Tray icon: the cat's head with a status mark, and a small menu.
 //!
 //! Left click shows or hides the widget next to the icon. The dot tells the
-//! state at a glance without opening anything: green in sync, amber catching
-//! up or waiting, red out of sync, grey stepped out, none outside a session.
+//! state at a glance without opening anything, by colour and by shape: a
+//! green disc in sync, an amber ring catching up, reconnecting or waiting, a
+//! red cross out of sync, a grey bar stepped out, none outside a session.
 
 use std::sync::Mutex;
 
@@ -18,16 +19,46 @@ use tracing::warn;
 use crate::{commands::session, state::AppState, window};
 
 const TRAY_ID: &str = "main";
-const ICON_SIZE: u32 = 32;
 
 /// What the dot shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayStatus {
     Idle,
     Synced,
-    Busy,
+    CatchingUp,
+    Reconnecting,
+    Waiting,
     SteppedOut,
     Error,
+}
+
+/// The dot's shape, so it doesn't take colour to tell states apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    Disc,
+    Ring,
+    Bar,
+    Cross,
+}
+
+impl Shape {
+    /// Distance in pixels from the shape's edge at `(x, y)` from its
+    /// centre, for a dot of radius `r`; negative inside.
+    fn distance(self, x: f32, y: f32, r: f32) -> f32 {
+        let d = (x * x + y * y).sqrt();
+        let half = r * 0.34;
+        // A box of half-size (w, h).
+        let slab = |x: f32, y: f32, w: f32, h: f32| (x.abs() - w).max(y.abs() - h);
+        match self {
+            Self::Disc => d - r,
+            Self::Ring => (d - r * 0.72).abs() - r * 0.28,
+            Self::Bar => slab(x, y, r, half),
+            Self::Cross => {
+                let (u, v) = ((x + y) / 2f32.sqrt(), (x - y) / 2f32.sqrt());
+                slab(u, v, r, half).min(slab(v, u, r, half))
+            }
+        }
+    }
 }
 
 impl TrayStatus {
@@ -35,21 +66,23 @@ impl TrayStatus {
         match sync {
             None | Some(SyncState::Ended) => Self::Idle,
             Some(SyncState::Synced) => Self::Synced,
-            Some(
-                SyncState::Resyncing | SyncState::Reconnecting | SyncState::WaitingForNextSong,
-            ) => Self::Busy,
+            Some(SyncState::Resyncing) => Self::CatchingUp,
+            Some(SyncState::Reconnecting) => Self::Reconnecting,
+            Some(SyncState::WaitingForNextSong) => Self::Waiting,
             Some(SyncState::SteppedOut) => Self::SteppedOut,
             Some(SyncState::Error) => Self::Error,
         }
     }
 
-    fn dot(self) -> Option<[u8; 3]> {
+    fn dot(self) -> Option<(Shape, [u8; 3])> {
         match self {
             Self::Idle => None,
-            Self::Synced => Some([0x53, 0xc9, 0x8f]),
-            Self::Busy => Some([0xe6, 0xb3, 0x4f]),
-            Self::SteppedOut => Some([0x8a, 0x8e, 0x98]),
-            Self::Error => Some([0xf0, 0x74, 0x74]),
+            Self::Synced => Some((Shape::Disc, [0x53, 0xc9, 0x8f])),
+            Self::CatchingUp | Self::Reconnecting | Self::Waiting => {
+                Some((Shape::Ring, [0xe6, 0xb3, 0x4f]))
+            }
+            Self::SteppedOut => Some((Shape::Bar, [0x8a, 0x8e, 0x98])),
+            Self::Error => Some((Shape::Cross, [0xf0, 0x74, 0x74])),
         }
     }
 
@@ -57,7 +90,9 @@ impl TrayStatus {
         match self {
             Self::Idle => "Attune",
             Self::Synced => "Attune: in sync",
-            Self::Busy => "Attune: catching up",
+            Self::CatchingUp => "Attune: catching up",
+            Self::Reconnecting => "Attune: reconnecting",
+            Self::Waiting => "Attune: waiting for the next song",
             Self::SteppedOut => "Attune: stepped out",
             Self::Error => "Attune: out of sync",
         }
@@ -173,48 +208,103 @@ pub fn refresh_icon<R: Runtime>(app: &AppHandle<R>) {
 }
 
 fn icon(status: TrayStatus) -> Image<'static> {
+    let size = tray_size();
     Image::new_owned(
-        draw_icon(status.dot(), crate::theme::light_taskbar()),
-        ICON_SIZE,
-        ICON_SIZE,
+        draw_icon(status.dot(), crate::theme::light_taskbar(), size),
+        size,
+        size,
     )
 }
 
-/// The face from the app icon without its tile, in the small-size version
-/// (three bars, heavier strokes) that stays readable when Windows shrinks
-/// it to 16 px. Like the system's own tray icons it is a flat glyph: white,
-/// recoloured dark for a light taskbar. Rendered from src/lib/Logo.svelte.
-const ICON_PNG: &[u8] = include_bytes!("../icons/tray.png");
+/// The cat's head without its tile, rendered from src/lib/Logo.svelte's
+/// master (src/lib/cat.ts) at each size Windows draws the tray at: 16 px per
+/// 100 % of display scaling. Like the system's own tray icons it is a flat
+/// glyph: white, recoloured dark for a light taskbar.
+/// Each comes twice: the head filling it, and a little smaller in the upper
+/// right, leaving the lower left corner to the status mark.
+const PICTURES: [(u32, &[u8], &[u8]); 4] = [
+    (
+        16,
+        include_bytes!("../icons/tray-16.png"),
+        include_bytes!("../icons/tray-16-marked.png"),
+    ),
+    (
+        20,
+        include_bytes!("../icons/tray-20.png"),
+        include_bytes!("../icons/tray-20-marked.png"),
+    ),
+    (
+        24,
+        include_bytes!("../icons/tray-24.png"),
+        include_bytes!("../icons/tray-24-marked.png"),
+    ),
+    (
+        32,
+        include_bytes!("../icons/tray-32.png"),
+        include_bytes!("../icons/tray-32-marked.png"),
+    ),
+];
 /// The face's colour on a light taskbar (the app icon's tile colour).
 const DARK: [u8; 3] = [0x1a, 0x1b, 0x23];
 
-/// The tray face with an optional status dot in its lower right corner, as
-/// ICON_SIZE × ICON_SIZE RGBA.
-pub fn draw_icon(dot: Option<[u8; 3]>, light_taskbar: bool) -> Vec<u8> {
-    let base = Image::from_bytes(ICON_PNG).expect("the bundled tray icon is a valid PNG");
-    debug_assert_eq!((base.width(), base.height()), (ICON_SIZE, ICON_SIZE));
+/// The size Windows draws tray icons at now. Handing it exactly that size
+/// keeps it from scaling the picture, which blurs it.
+#[cfg(windows)]
+fn tray_size() -> u32 {
+    use windows_sys::Win32::UI::{HiDpi::*, WindowsAndMessaging::SM_CXSMICON};
+    let size = unsafe { GetSystemMetricsForDpi(SM_CXSMICON, GetDpiForSystem()) };
+    picture_size(u32::try_from(size).unwrap_or(16))
+}
+
+#[cfg(not(windows))]
+fn tray_size() -> u32 {
+    32
+}
+
+/// The picture for `wanted` pixels: that one, or else the next larger (or
+/// the largest), for Windows to scale down.
+fn picture_size(wanted: u32) -> u32 {
+    PICTURES
+        .iter()
+        .map(|&(size, _, _)| size)
+        .find(|&size| size >= wanted)
+        .unwrap_or(PICTURES[PICTURES.len() - 1].0)
+}
+
+/// The tray head with an optional status mark in its lower left corner, as
+/// `size` × `size` RGBA (`size` one of the pictures').
+pub fn draw_icon(dot: Option<(Shape, [u8; 3])>, light_taskbar: bool, size: u32) -> Vec<u8> {
+    let (_, plain, marked) = PICTURES
+        .iter()
+        .find(|&&(at, _, _)| at == size)
+        .unwrap_or(&PICTURES[0]);
+    let png = if dot.is_some() { marked } else { plain };
+    let base = Image::from_bytes(png).expect("the bundled tray icons are valid PNGs");
+    let size = base.width();
     let mut rgba = base.rgba().to_vec();
     if light_taskbar {
         for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel[..3].copy_from_slice(&DARK);
         }
     }
-    let Some(dot) = dot else {
+    let Some((shape, dot)) = dot else {
         return rgba;
     };
 
-    let s = ICON_SIZE as f32;
-    // Tucked into the corner, clear of the right eye.
-    let (dot_center, dot_radius, ring) = (s * 0.875, s * 0.125, s * 0.04);
-    for y in 0..ICON_SIZE {
-        for x in 0..ICON_SIZE {
+    let s = size as f32;
+    // In the corner the marked picture leaves free.
+    let (center_x, center_y) = (s * 0.14, s * 0.86);
+    let (dot_radius, ring) = (s * 0.14, (s * 0.05).max(1.0));
+    for y in 0..size {
+        for x in 0..size {
             let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-            let d = ((px - dot_center).powi(2) + (py - dot_center).powi(2)).sqrt();
-            let index = ((y * ICON_SIZE + x) * 4) as usize;
-            // A clear gap around the dot, so it reads on any taskbar colour.
+            let (dx, dy) = (px - center_x, py - center_y);
+            let d = (dx * dx + dy * dy).sqrt();
+            let index = ((y * size + x) * 4) as usize;
+            // A clear gap around the mark, so it reads on any taskbar colour.
             let keep = (d - dot_radius - ring).clamp(0.0, 1.0);
             let mut alpha = f32::from(rgba[index + 3]) / 255.0 * keep;
-            let dot_alpha = (dot_radius - d).clamp(0.0, 1.0);
+            let dot_alpha = (0.5 - shape.distance(dx, dy, dot_radius)).clamp(0.0, 1.0);
             if dot_alpha > 0.0 {
                 rgba[index..index + 3].copy_from_slice(&dot);
                 alpha = alpha.max(dot_alpha);
@@ -235,30 +325,53 @@ mod tests {
     }
 
     #[test]
-    fn the_icon_is_the_bare_face_without_a_status() {
-        let rgba = draw_icon(None, false);
-        assert_eq!(rgba.len(), (ICON_SIZE * ICON_SIZE * 4) as usize);
-        assert_eq!(pixel(&rgba, 32, 0, 0)[3], 0, "no tile behind the face");
-        assert_eq!(pixel(&rgba, 32, 1, 16), [255, 255, 255, 255], "left ear");
+    fn every_size_has_its_own_picture() {
+        for (size, _, _) in PICTURES {
+            let rgba = draw_icon(None, false, size);
+            assert_eq!(rgba.len(), (size * size * 4) as usize, "{size} px");
+        }
+        assert_eq!(picture_size(16), 16);
+        assert_eq!(picture_size(20), 20);
+        assert_eq!(picture_size(18), 20, "the next larger, scaled down");
+        assert_eq!(picture_size(40), 32);
+    }
+
+    #[test]
+    fn the_icon_is_the_bare_head_without_a_status() {
+        let rgba = draw_icon(None, false, 32);
+        assert_eq!(pixel(&rgba, 32, 0, 0)[3], 0, "no tile behind the head");
+        assert_eq!(pixel(&rgba, 32, 16, 11), [255, 255, 255, 255], "forehead");
+        assert!(pixel(&rgba, 32, 9, 20)[3] < 128, "an eye is cut out");
     }
 
     #[test]
     fn a_light_taskbar_gets_a_dark_face() {
-        let rgba = draw_icon(None, true);
-        assert_eq!(pixel(&rgba, 32, 1, 16), [0x1a, 0x1b, 0x23, 255]);
+        let rgba = draw_icon(None, true, 32);
+        assert_eq!(pixel(&rgba, 32, 16, 11), [0x1a, 0x1b, 0x23, 255]);
         assert_eq!(pixel(&rgba, 32, 0, 0)[3], 0);
     }
 
     #[test]
     fn the_dot_shows_the_status_colour() {
         let green = TrayStatus::Synced.dot();
-        let rgba = draw_icon(green, false);
-        assert_eq!(pixel(&rgba, 32, 27, 27), [0x53, 0xc9, 0x8f, 255]);
+        let rgba = draw_icon(green, false, 32);
+        assert_eq!(pixel(&rgba, 32, 4, 27), [0x53, 0xc9, 0x8f, 255]);
         assert_eq!(TrayStatus::from_sync(None), TrayStatus::Idle);
         assert_eq!(
             TrayStatus::from_sync(Some(SyncState::WaitingForNextSong)),
-            TrayStatus::Busy
+            TrayStatus::Waiting
         );
+    }
+
+    #[test]
+    fn states_differ_by_shape_too() {
+        let center = |status: TrayStatus| pixel(&draw_icon(status.dot(), false, 32), 32, 4, 27)[3];
+        assert_eq!(center(TrayStatus::Synced), 255, "a filled disc");
+        assert_eq!(center(TrayStatus::CatchingUp), 0, "a ring");
+        // Above the centre: nothing of the bar or between the cross's arms.
+        let above = |status: TrayStatus| pixel(&draw_icon(status.dot(), false, 32), 32, 4, 24)[3];
+        assert_eq!(above(TrayStatus::SteppedOut), 0);
+        assert_eq!(above(TrayStatus::Synced), 255);
     }
 }
 
@@ -273,13 +386,16 @@ mod preview {
         for (name, status) in [
             ("idle", super::TrayStatus::Idle),
             ("synced", super::TrayStatus::Synced),
-            ("busy", super::TrayStatus::Busy),
+            ("busy", super::TrayStatus::CatchingUp),
             ("stepped", super::TrayStatus::SteppedOut),
             ("error", super::TrayStatus::Error),
         ] {
             for (theme, light) in [("dark", false), ("light", true)] {
-                let rgba = super::draw_icon(status.dot(), light);
-                std::fs::write(format!("{dir}/{name}-{theme}.rgba"), rgba).expect("write");
+                for (size, _, _) in super::PICTURES {
+                    let rgba = super::draw_icon(status.dot(), light, size);
+                    std::fs::write(format!("{dir}/{name}-{theme}-{size}.rgba"), rgba)
+                        .expect("write");
+                }
             }
         }
     }

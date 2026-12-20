@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { slide } from "svelte/transition";
+  import { tick } from "svelte";
+  import { slide } from "../lib/motion";
   import { api, errorText } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import CodeInput from "../lib/CodeInput.svelte";
@@ -11,7 +12,10 @@
 
   let code = $state("");
   let busy = $state<Busy>(null);
-  let error = $state<string | null>(null);
+  let error = $state<{ kind: Exclude<Busy, null>; text: string } | null>(null);
+  /** Something typed into the code can't be in one. */
+  let dropped = $state(false);
+  let codeInput = $state<CodeInput>();
 
   async function run(kind: Exclude<Busy, null>, start: Parameters<typeof app.enter>[0]) {
     if (busy) return;
@@ -20,10 +24,14 @@
     try {
       await app.enter(start);
     } catch (failure) {
-      error = errorText(failure);
+      error = { kind, text: errorText(failure) };
       if (kind === "rejoin") void app.refreshRejoin();
     } finally {
       busy = null;
+    }
+    if (error?.kind === "join") {
+      await tick(); // the field is enabled again
+      codeInput?.select();
     }
   }
 
@@ -38,7 +46,8 @@
 
   function join() {
     if (code.length !== 4) {
-      error = "A join code has four letters.";
+      error = { kind: "join", text: "A join code has four letters." };
+      codeInput?.select();
       return;
     }
     void run("join", () => api.joinSession(code));
@@ -53,6 +62,12 @@
   let brand = $derived(providerColors(app.connected, app.mode)?.accent);
 </script>
 
+{#snippet failure(kind: Exclude<Busy, null>)}
+  {#if error?.kind === kind}
+    <p class="error-text" id="{kind}-error" role="alert" transition:slide={{ duration: 160 }}>{error.text}</p>
+  {/if}
+{/snippet}
+
 <div class="lobby scroll">
 <div class="content" bind:offsetHeight={app.lobbyHeight}>
   <div class="connected" style:--brand={brand}>
@@ -66,7 +81,7 @@
     <div class="rejoin" transition:slide={{ duration: 200 }}>
       <div>
         <p class="title">Rejoin {app.rejoinCode}?</p>
-        <p class="muted">You were in this session when Attune closed.</p>
+        <p class="muted">You were in this session.</p>
       </div>
       <div class="rejoin-actions">
         <button
@@ -89,24 +104,38 @@
       </div>
     </div>
   {/if}
+  {@render failure("rejoin")}
 
-  <section>
-    <p class="section-title">Join a session</p>
+  <form
+    onsubmit={(event) => {
+      event.preventDefault();
+      join();
+    }}
+  >
+    <h2 class="section-title">Join a session</h2>
     <CodeInput
+      bind:this={codeInput}
       bind:value={code}
       disabled={busy !== null}
-      oncomplete={() => {
+      describedby="join-error"
+      invalid={error?.kind === "join"}
+      oninput={(bad) => {
+        dropped = bad;
         error = null;
       }}
     />
-    <button class="btn wide join" class:primary={code.length === 4} onclick={join} aria-busy={busy === "join"}>
+    {#if dropped}
+      <p class="hint" role="status" transition:slide={{ duration: 160 }}>Codes are letters only, without I or O.</p>
+    {/if}
+    {@render failure("join")}
+    <button class="btn wide join" class:primary={code.length === 4} type="submit" aria-busy={busy === "join"}>
       {#if busy === "join"}
         <span class="spinner"></span> Joining and finding songs in {app.providerName}…
       {:else}
         Join
       {/if}
     </button>
-  </section>
+  </form>
 
   <div class="or"><span>or</span></div>
 
@@ -118,9 +147,7 @@
     {/if}
   </button>
 
-  {#if error}
-    <p class="error-text" transition:slide={{ duration: 160 }}>{error}</p>
-  {/if}
+  {@render failure("create")}
 </div>
 </div>
 
@@ -193,6 +220,11 @@
 
   .join {
     margin-top: 10px;
+  }
+  .hint {
+    margin: 6px 0 0;
+    color: var(--text-2);
+    font-size: 12px;
   }
 
   .or {

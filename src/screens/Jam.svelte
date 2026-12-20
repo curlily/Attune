@@ -1,7 +1,7 @@
 <script lang="ts">
-  import { api, errorText } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import Icon from "../lib/Icon.svelte";
+  import Invite from "../lib/Invite.svelte";
   import Listeners from "../lib/Listeners.svelte";
   import NowPlaying from "../lib/NowPlaying.svelte";
   import Queue from "../lib/Queue.svelte";
@@ -23,6 +23,8 @@
   const QUEUE_ROW = 42;
   const LISTENER_ROW = 32;
   const EMPTY_QUEUE = 22;
+  /** The invitation, in place of the listeners while you're alone. */
+  const INVITE = 140;
 
   let topHeight = $state(0);
   let room = $derived(app.height - HEADER - BODY_PADDING - topHeight);
@@ -35,7 +37,9 @@
     if (app.collapsed.queue) return SECTION;
     return SECTION + (upcoming === 0 ? EMPTY_QUEUE : Math.min(upcoming, rows) * QUEUE_ROW);
   }
+  let alone = $derived(status.participants.length <= 1);
   let listenersNeed = $derived.by(() => {
+    if (alone) return INVITE;
     if (app.collapsed.listeners) return SECTION;
     // They stop growing at 36% of the column, then scroll. The cap leaves
     // out the gap above the divider.
@@ -46,31 +50,21 @@
   // The queue stays down to one song; the listeners leave while it still
   // has three.
   let showQueue = $derived(showFooter && left >= queueNeeds(1));
-  let showListeners = $derived(showQueue && left >= queueNeeds(3) + listenersNeed);
+  let showListeners = $derived(showQueue && left >= queueNeeds(alone ? 1 : 3) + listenersNeed);
   let busy = $state(false);
-  let confirmLeave = $state(false);
-  let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => {
+    app.footerHeight = showFooter ? FOOTER : 0;
+    return () => (app.footerHeight = 0);
+  });
 
   async function toggleFollowing() {
     busy = true;
-    try {
-      await (canResync ? api.resync() : api.stepOut());
-    } catch (error) {
-      app.toast(errorText(error), "error");
-    } finally {
-      busy = false;
-    }
+    await (canResync ? app.resync() : app.stepOut());
+    busy = false;
   }
 
   function leave() {
-    if (!confirmLeave) {
-      confirmLeave = true;
-      clearTimeout(confirmTimer);
-      confirmTimer = setTimeout(() => (confirmLeave = false), 3000);
-      return;
-    }
-    clearTimeout(confirmTimer);
-    void app.leave();
+    if (app.pressLeave()) void app.leave();
   }
 </script>
 
@@ -81,7 +75,8 @@
         <NowPlaying {status} />
       </div>
       <Queue {status} shown={showQueue} />
-      <Listeners {status} shown={showListeners} />
+      <Listeners {status} shown={showListeners && !alone} />
+      <Invite shown={showListeners && alone} />
     </div>
     {#if showFooter}
     <footer transition:collapse>
@@ -95,9 +90,9 @@
         <Icon name={canResync ? "refresh" : "eject"} size={14} />
         {canResync ? "Resync" : "Step out"}
       </button>
-      <button class="btn danger" class:confirm={confirmLeave} onclick={leave}>
+      <button class="btn leave" class:confirm={app.confirmLeave} onclick={leave}>
         <Icon name="logout" size={14} />
-        {confirmLeave ? "Leave the session?" : "Leave"}
+        {app.confirmLeave ? "Leave session?" : "Leave"}
       </button>
     </footer>
     {/if}
@@ -129,7 +124,7 @@
 
   footer {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: 1.4fr 1fr;
     gap: 8px;
     padding: 10px 14px 12px;
     border-top: 1px solid var(--border);
@@ -138,7 +133,18 @@
     opacity: 0.55;
     cursor: default;
   }
+  /* Quiet: red only once it asks. */
+  .leave:not(.confirm) {
+    border-color: transparent;
+    background: transparent;
+    color: var(--text-2);
+  }
+  .leave:not(.confirm):hover {
+    background: var(--surface-2);
+    color: var(--text);
+  }
   .confirm {
+    color: var(--danger);
     background: var(--danger-tint);
     border-color: color-mix(in srgb, var(--danger) 40%, transparent);
   }

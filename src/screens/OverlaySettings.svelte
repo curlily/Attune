@@ -1,7 +1,8 @@
 <script lang="ts">
   // Settings > Overlay: the small notification drawn over games and other
   // apps when something happens in the session.
-  import { slide } from "svelte/transition";
+  import { fadeOverflow, radioKeys } from "../lib/actions";
+  import { slide } from "../lib/motion";
   import {
     api,
     errorText,
@@ -93,7 +94,7 @@
   ];
 </script>
 
-<div class="settings scroll">
+<div class="settings scroll" use:fadeOverflow>
   <button class="btn ghost back" onclick={() => (app.settingsPage = "main")}>
     <Icon name="back" size={14} /> Settings
   </button>
@@ -112,16 +113,16 @@
       <span class="switch" class:on={overlay.enabled}><span></span></span>
     </button>
 
-    {#if error}<p class="error-text" transition:slide={{ duration: 160 }}>{error}</p>{/if}
+    {#if error}<p class="error-text" role="alert" transition:slide={{ duration: 160 }}>{error}</p>{/if}
 
     {#if overlay.enabled}
       <div transition:slide={{ duration: 180 }}>
         <div class="divider"></div>
 
-        <p class="section-title">Mode</p>
-        <div class="segmented" role="radiogroup" aria-label="Mode">
+        <h2 class="section-title">Mode</h2>
+        <div class="segmented" role="radiogroup" aria-label="Mode" use:radioKeys>
           {#each MODES as [value, label]}
-            <button role="radio" aria-checked={overlay.mode === value} onclick={() => change({ mode: value })}>
+            <button role="radio" aria-checked={overlay.mode === value} tabindex={overlay.mode === value ? 0 : -1} onclick={() => change({ mode: value })}>
               {label}
             </button>
           {/each}
@@ -144,10 +145,10 @@
           </button>
         {/if}
 
-        <p class="section-title gap">Show when</p>
-        <div class="segmented" role="radiogroup" aria-label="Show when">
+        <h2 class="section-title gap">Show when</h2>
+        <div class="segmented" role="radiogroup" aria-label="Show when" use:radioKeys>
           {#each SHOW_WHEN as [value, label]}
-            <button role="radio" aria-checked={overlay.showWhen === value} onclick={() => change({ showWhen: value })}>
+            <button role="radio" aria-checked={overlay.showWhen === value} tabindex={overlay.showWhen === value ? 0 : -1} onclick={() => change({ showWhen: value })}>
               {label}
             </button>
           {/each}
@@ -156,7 +157,7 @@
 
         <div class="row-pair">
           <div>
-            <p class="section-title">Position</p>
+            <h2 class="section-title">Position</h2>
             <div class="screen-outline" role="radiogroup" aria-label="Position">
               {#each CORNERS as [corner, label]}
                 <button
@@ -187,6 +188,7 @@
               min="1"
               max="5"
               step="0.5"
+              style:--filled="{((seconds - 1) / 4) * 100}%"
               bind:value={seconds}
               onchange={() => change({ flashMs: Math.round(seconds * 1000) })}
             />
@@ -195,7 +197,7 @@
 
         <div class="divider"></div>
 
-        <p class="section-title">What to show</p>
+        <h2 class="section-title">What to show</h2>
         {#each GROUPS.filter((group) => !group.flashOnly || overlay.mode === "flash") as group (group.key)}
           <button
             class="switch-row"
@@ -254,8 +256,23 @@
   }
   input[type="range"] {
     width: 100%;
-    margin: 14px 0 0;
-    accent-color: var(--accent-strong);
+    height: 24px;
+    margin: 10px 0 0;
+    appearance: none;
+    background: none;
+  }
+  input[type="range"]::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: 2px;
+    background: linear-gradient(to right, var(--accent) var(--filled), var(--border-field) var(--filled));
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    width: 16px;
+    height: 16px;
+    margin-top: -6px;
+    appearance: none;
+    border-radius: 50%;
+    background: var(--accent);
   }
 
   /* A little screen with a pill in each corner: the chosen one is filled. */
@@ -272,7 +289,7 @@
     display: grid;
     place-items: center;
     width: 26px;
-    height: 22px;
+    height: 24px;
     padding: 0;
     border: 0;
     border-radius: var(--radius-sm);

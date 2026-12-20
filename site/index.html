@@ -13,15 +13,10 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
-  <!-- The Attune mark (same geometry as src/lib/Logo.svelte): a cat's head
-       over three bars that read as a sound wave and as its face. -->
+  <!-- The Attune cat, written by scripts/render-icons.mjs from its master,
+       src/lib/cat.ts. -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <symbol id="face" viewBox="194 94.5 1544 1544">
-      <g fill="none" stroke="currentColor" stroke-width="170" stroke-linecap="round" stroke-linejoin="round">
-        <path d="M279 882C279 560 330 433 450 433C560 433 680 545 760 638Q966 564 1172 638C1252 545 1372 433 1482 433C1602 433 1653 560 1653 882"/>
-        <path d="M650 990V1250M966 1210V1300M1282 990V1250"/>
-      </g>
-    </symbol>
+    <!-- cat --><symbol id="face" viewBox="6 9.5 88 88"><g class="cat"><mask id="face-cut" maskUnits="userSpaceOnUse" x="-20" y="-20" width="140" height="140"><rect x="-20" y="-20" width="140" height="140" fill="#fff"/><g fill="#000" stroke="#000" stroke-width="3.5" stroke-linejoin="round"><path class="ear-l" d="M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z" style="--ear:path('M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z');--flick:path('M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z')"/><path class="ear-r" d="M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z" style="--ear:path('M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z');--flick:path('M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z')"/></g><g class="eyes" fill="#000" stroke="#000"><ellipse cx="31" cy="65" rx="6.6" ry="8.8" transform="rotate(-12 31 65)"/><ellipse cx="69" cy="65" rx="6.6" ry="8.8" transform="rotate(12 69 65)"/></g><path d="M43 74q3.5 4 7 0q3.5 4 7 0" fill="none" stroke="#000" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></mask><g mask="url(#face-cut)" fill="currentColor"><path d="M50 31C75 31 92 43 92 63C92 81 74 89 50 89C26 89 8 81 8 63C8 43 25 31 50 31Z"/><path class="ear-l" d="M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z" style="--ear:path('M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z');--flick:path('M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z')"/><path class="ear-r" d="M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z" style="--ear:path('M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z');--flick:path('M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z')"/></g></g></symbol><!-- /cat -->
   </svg>
 
   <header class="nav wrap">

@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { fade } from "svelte/transition";
+  import { fade } from "../lib/motion";
   import { app } from "../lib/app.svelte";
   import { currentCover, livePosition } from "../lib/current.svelte";
   import Icon from "../lib/Icon.svelte";
@@ -9,11 +9,23 @@
   let status = $derived(app.status);
   let current = $derived(status?.queue[0]);
   let badge = $derived(status ? ownBadge(status.sync, status.behindMs) : null);
+  let canResync = $derived(status?.sync === "steppedOut" || status?.sync === "error");
+  // The last message, in place of the states for as long as it stays.
+  let notice = $derived(app.toasts.at(-1));
+  /** People's states that fit; those not in sync go first. */
+  const FIT = 6;
+  let people = $derived(
+    (status?.participants ?? [])
+      .map((person) => ({ id: person.clientId, name: person.displayName, state: participantBadge(person) }))
+      .sort((a, b) => Number(a.state.tone === "success") - Number(b.state.tone === "success")),
+  );
+  let shownPeople = $derived(people.slice(0, badge && status && showsOwnBadge(status) ? 3 : FIT));
   const cover = currentCover(() => status);
   const playback = livePosition(() => status);
 </script>
 
 {#if status}
+  <h1 class="sr-only">Session</h1>
   <div class="mini" in:fade={{ duration: 200 }} data-tauri-drag-region>
     <div class="art" data-tauri-drag-region>
       {#if cover.url}
@@ -23,20 +35,38 @@
       {:else}
         <Icon name="music" size={20} />
       {/if}
+      {#if current && !status.playback.isPlaying}
+        <span class="paused-mark" transition:fade={{ duration: 120 }}><Icon name="pause" size={24} label="Paused" /></span>
+      {/if}
     </div>
     <div class="song" data-tauri-drag-region>
       <Marquee class="title">{current?.track.title ?? "Nothing queued"}</Marquee>
       <Marquee class="artist">{current?.track.artists.join(", ") ?? ""}</Marquee>
       <span class="separator"></span>
-      <span class="dots" data-tauri-drag-region>
-        {#each status.participants as person (person.clientId)}
-          {@const state = participantBadge(person)}
-          <span class="dot {state.tone}" title="{person.displayName}: {state.text}"></span>
-        {/each}
-        {#if badge && showsOwnBadge(status)}
-          <span class="own {badge.tone}">{badge.text}</span>
+      <div class="states">
+      <div class="line" role="status" data-tauri-drag-region>
+        {#if notice}
+          <span class="own {notice.tone}" title={notice.text}>{notice.text}</span>
+        {:else if badge && showsOwnBadge(status)}
+          <span class="own {badge.tone}"><Icon name={badge.icon} size={13} /> {badge.text}</span>
         {/if}
-      </span>
+        {#if canResync && !notice}
+          <button class="btn resync" onclick={() => app.resync()}>Resync</button>
+        {/if}
+      </div>
+      {#if !notice && !canResync}
+        <ul data-tauri-drag-region>
+          {#each shownPeople as person (person.id)}
+            <li class={person.state.tone} title="{person.name}: {person.state.text}">
+              <Icon name={person.state.icon} size={13} label="{person.name}: {person.state.text}" />
+            </li>
+          {/each}
+          {#if people.length > shownPeople.length}
+            <li class="more">+{people.length - shownPeople.length}</li>
+          {/if}
+        </ul>
+      {/if}
+      </div>
     </div>
     <div class="actions">
       <button
@@ -133,47 +163,80 @@
 
   .separator {
     height: 1px;
-    margin: 6px 0;
+    flex: none;
+    margin: 5px 0;
     background: var(--border-strong);
   }
-  .dots {
+  .states,
+  .line,
+  ul {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
+    min-width: 0;
   }
-  .dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    background: var(--text-3);
-    transition: background var(--base);
+  .states {
+    gap: 0;
+    height: 24px;
+    margin: -4px 0;
   }
-  .dot.success {
-    background: var(--success);
+  .line > :global(:last-child) {
+    margin-right: 8px;
   }
-  .dot.warning {
-    background: var(--warning);
+  ul {
+    flex: none;
+    margin: 0;
+    padding: 0;
+    list-style: none;
   }
-  .dot.danger {
-    background: var(--danger);
+  li {
+    display: grid;
   }
-  .dot.accent {
-    background: var(--accent);
-  }
-  .own {
-    margin-left: 4px;
+  .more {
+    color: var(--text-2);
     font-size: 11.5px;
   }
-  .own.warning {
+  .own {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 11.5px;
+    white-space: nowrap;
+  }
+  span.own[title] {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .resync {
+    height: 24px;
+    padding: 0 9px;
+    font-size: 11.5px;
+  }
+  .success {
+    color: var(--success);
+  }
+  .warning {
     color: var(--warning);
   }
-  .own.danger {
+  .danger,
+  .error {
     color: var(--danger);
   }
-  .own.muted {
+  .muted {
     color: var(--text-3);
   }
-  .own.accent {
-    color: var(--accent);
+  .busy {
+    color: var(--busy);
+  }
+  .paused-mark {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 0.55);
+    color: #fff;
+    backdrop-filter: blur(5px);
   }
 </style>

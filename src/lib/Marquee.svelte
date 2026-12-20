@@ -10,6 +10,7 @@
 
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { prefersReducedMotion } from "svelte/motion";
 
   // One line of text that slowly pans to show its end when it doesn't fit,
   // pauses, and pans back. Text that fits stays still. `active` lets a list
@@ -57,7 +58,7 @@
   // property, redrew the text every frame for as long as it was shown.)
   $effect(() => {
     if (!box || !inner || !active || overflow === 0) return;
-    if (matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    if (prefersReducedMotion.current) return;
     const el = inner;
     const shift = overflow + FADE;
     const pan = (shift / SPEED) * 1000;
@@ -106,6 +107,7 @@
   class:fades={overflow > 0}
   class:panned
   style:--fade-time="{fadeTime}s"
+  title={overflow > 0 && prefersReducedMotion.current ? inner?.textContent?.trim() : undefined}
   bind:this={box}
 >
   <span class="inner" bind:this={inner}>

@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { slide } from "svelte/transition";
+  import { slide } from "../lib/motion";
+  import { fadeOverflow } from "../lib/actions";
   import { api, errorText, type ProviderAvailability, type ProviderId } from "../lib/api";
-  import { app } from "../lib/app.svelte";
+  import { PROVIDER_NAMES, app } from "../lib/app.svelte";
   import Icon from "../lib/Icon.svelte";
   import ProviderLogo from "../lib/ProviderLogo.svelte";
 
@@ -26,6 +27,12 @@
   // (Google's does), so signing in is a step of its own. Apple's sign-in
   // works in the connected window (verified by the user).
   const SIGN_IN_FIRST = new Set<ProviderId>(["YoutubeMusic"]);
+
+  // Where to get the desktop apps.
+  const DOWNLOAD: Partial<Record<ProviderId, string>> = {
+    Tidal: "https://tidal.com/download",
+    Spotify: "https://www.spotify.com/download/windows/",
+  };
 
   const needsSignInStep = (provider: ProviderAvailability) =>
     SIGN_IN_FIRST.has(provider.id) && provider.inBrowser && provider.installed && !provider.ready;
@@ -67,6 +74,7 @@
     if (id === app.connected) return back();
     connecting = id;
     error = null;
+    const previous = app.connected;
     try {
       // Switching: only now let go of the current app.
       if (app.connected) {
@@ -77,10 +85,31 @@
       app.connected = id;
       app.choosingProvider = false;
     } catch (failure) {
-      error = { id, text: errorText(failure) };
-      void app.refreshProviders();
+      const text = errorText(failure);
+      const back = previous !== null && app.connected === null && (await reconnect(previous));
+      error = {
+        id,
+        text:
+          previous === null || app.connected === previous
+            ? text
+            : `${text} ${PROVIDER_NAMES[previous]} is disconnected.`,
+      };
+      if (!back) void app.refreshProviders();
     } finally {
       connecting = null;
+    }
+  }
+
+  /** Switching failed: go back to the app from before, if it's still there. */
+  async function reconnect(id: ProviderId): Promise<boolean> {
+    try {
+      const { providers } = await api.getProviders();
+      if (!providers.find((provider) => provider.id === id)?.ready) return false;
+      await api.connectProvider(id);
+      app.connected = id;
+      return true;
+    } catch {
+      return false;
     }
   }
 
@@ -90,17 +119,21 @@
   );
 </script>
 
-<div class="connect scroll">
+<div class="connect scroll" use:fadeOverflow>
   {#if app.connected}
     <button class="btn ghost back" onclick={back} disabled={busy !== null}>
       <Icon name="back" size={14} /> Back
     </button>
   {/if}
-  <p class="section-title">{app.connected ? "Switch music app" : "Connect your music app"}</p>
+  <h2 class="section-title">{app.connected ? "Switch music app" : "Connect your music app"}</h2>
   <p class="muted intro">
     Attune follows along in your own app. You keep using it for play, pause, skip
     and the queue.
   </p>
+
+  {#if app.providersError}
+    <p class="error-text lookup" role="alert">{app.providersError}</p>
+  {/if}
 
   {#each sorted as provider (provider.id)}
     {@const info = describe(provider)}
@@ -114,37 +147,37 @@
       {#if info.note}
         <p class="note">{info.note}</p>
       {/if}
-      {#if info.action}
-        <button
-          class="btn wide"
-          class:primary={provider.ready && provider.id !== app.connected}
-          disabled={busy !== null}
-          aria-busy={busy === provider.id}
-          onclick={() => connect(provider.id)}
-        >
-          {#if busy === provider.id}
-            <span class="spinner"></span> Connecting…
-          {:else}
-            {info.action}
-          {/if}
-        </button>
-      {/if}
       {#if needsSignInStep(provider)}
-        <!-- Opens while the card is hovered or focused, so it stays tidy. -->
-        <div class="extra">
-          <div class="extra-inner">
-            <p class="note">
-              {provider.displayName} opens in a browser window of its own. To use your account,
-              sign in once first, then close that window and connect.
-            </p>
-            <button class="btn ghost wide" disabled={busy !== null} onclick={() => signIn(provider.id)}>
-              Sign in first
-            </button>
-          </div>
+        <p class="note">To use your account, sign in first, then close that window.</p>
+      {/if}
+      {#if info.action}
+        <div class="actions">
+          {#if needsSignInStep(provider)}
+            <button class="btn" disabled={busy !== null} onclick={() => signIn(provider.id)}>Sign in first</button>
+          {/if}
+          <button
+            class="btn"
+            class:primary={provider.ready && provider.id !== app.connected}
+            disabled={busy !== null}
+            aria-busy={busy === provider.id}
+            onclick={() => connect(provider.id)}
+          >
+            {#if busy === provider.id}
+              <span class="spinner"></span> Connecting…
+            {:else}
+              {info.action}
+            {/if}
+          </button>
+        </div>
+      {:else if DOWNLOAD[provider.id] && !provider.unsupported}
+        <div class="actions">
+          <button class="btn" onclick={() => api.openUrl(DOWNLOAD[provider.id]!).catch(() => {})}>
+            Get {provider.displayName}
+          </button>
         </div>
       {/if}
       {#if error?.id === provider.id}
-        <p class="error-text" transition:slide={{ duration: 160 }}>{error.text}</p>
+        <p class="error-text" role="alert" transition:slide={{ duration: 160 }}>{error.text}</p>
       {/if}
     </div>
   {/each}
@@ -175,13 +208,16 @@
     background: var(--surface-1);
     transition:
       border-color var(--base),
-      opacity var(--base);
+      background var(--base);
   }
   .card.highlight {
     border-color: color-mix(in srgb, var(--accent) 45%, transparent);
   }
   .card.dim {
-    opacity: 0.65;
+    background: transparent;
+  }
+  .card.dim .name {
+    color: var(--text-2);
   }
 
   .row {
@@ -213,35 +249,16 @@
     font-size: 12px;
   }
 
-  /* Grid rows animate from 0 to the content's height. */
-  .extra {
-    display: grid;
-    grid-template-rows: 0fr;
-    opacity: 0;
-    transition:
-      grid-template-rows var(--base),
-      opacity var(--base);
-  }
-  .extra-inner {
-    min-height: 0;
-    overflow: hidden;
-  }
-  .card:hover .extra,
-  .card:focus-within .extra {
-    grid-template-rows: 1fr;
-    opacity: 1;
-  }
-  /* Hidden, its button can't be reached with Tab until the card opens. */
-  .card:not(:hover):not(:focus-within) .extra {
-    visibility: hidden;
-    transition:
-      grid-template-rows var(--base),
-      opacity var(--base),
-      visibility 0s var(--base);
-  }
-
-  .btn {
+  .actions {
+    display: flex;
+    gap: 8px;
     margin-top: 10px;
+  }
+  .actions .btn {
+    flex: 1 1 auto;
+  }
+  .lookup {
+    margin: 0 0 12px;
   }
   .btn:disabled {
     opacity: 0.6;

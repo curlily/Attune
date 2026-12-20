@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { flip } from "svelte/animate";
-  import { slide } from "svelte/transition";
+  import { tick } from "svelte";
+  import { flip, slide } from "./motion";
   import { api, errorText, type QueueItem, type RuntimeStatus } from "./api";
   import { app } from "./app.svelte";
   import Cover from "./Cover.svelte";
@@ -111,15 +111,27 @@
     }
   }
 
+  /** What a keyboard move did, for screen readers. */
+  let moved = $state("");
+
+  /** Moving a row's element drops its focus: give it back to the grip. */
+  async function keepFocus(entryId: string) {
+    await tick();
+    if (document.activeElement === document.body) document.getElementById(`grip-${entryId}`)?.focus();
+  }
+
   /** Keyboard reordering on the grip: arrow keys move by one. */
-  function onGripKey(event: KeyboardEvent, item: QueueItem) {
+  async function onGripKey(event: KeyboardEvent, item: QueueItem) {
     if (!app.canControl) return;
     const from = order.findIndex((entry) => entry.entryId === item.entryId);
     const to = event.key === "ArrowUp" ? from - 1 : event.key === "ArrowDown" ? from + 1 : from;
     if (to === from || to < 0 || to >= order.length) return;
     event.preventDefault();
     order = reorder(order, from, to);
-    void commitMove(item.entryId, to);
+    moved = `${item.track.title}, ${to + 1} of ${order.length}`;
+    await keepFocus(item.entryId);
+    await commitMove(item.entryId, to);
+    await keepFocus(item.entryId);
   }
 
   function offset(item: QueueItem): number {
@@ -129,7 +141,8 @@
   }
 </script>
 
-<Section {shown} id="queue" title="Up next" count={order.length} grow>
+<Section {shown} id="queue" title="Up next" count={order.length} locked={app.canControl ? null : "Host controls"} grow>
+  <p class="sr-only" aria-live="polite">{moved}</p>
   {#if order.length === 0}
     <p class="empty muted">Queue songs in {app.providerName} and everyone gets them.</p>
   {/if}
@@ -144,10 +157,11 @@
         animate:flip={{ duration: drag?.entryId === item.entryId ? 0 : 180 }}
         out:slide={{ duration: 180 }}
       >
+        {#if app.canControl}
         <button
+          id="grip-{item.entryId}"
           class="grip"
-          disabled={!app.canControl}
-          title={app.lockedReason ?? "Drag to reorder"}
+          title="Drag to reorder"
           aria-label="Move {item.track.title}. Use the arrow keys to move it."
           onpointerdown={(event) => startDrag(event, item)}
           onpointermove={moveDrag}
@@ -157,16 +171,20 @@
         >
           <Icon name="grip" size={14} />
         </button>
+        <!-- Only the cover plays: the song changes for everyone, so a stray
+             click on the row mustn't. -->
         <button
-          class="play"
-          disabled={!app.canControl}
-          title={app.lockedReason ?? "Play now"}
+          class="cover"
+          title="Play now"
+          aria-label="Play {item.track.title} now"
           onclick={() => playNow(item)}
         >
-        <span class="cover" aria-hidden="true">
           <Cover url={item.track.coverUrl} lazy />
           <span class="play-mark"><Icon name="play" size={14} /></span>
-        </span>
+        </button>
+        {:else}
+        <span class="cover"><Cover url={item.track.coverUrl} lazy /></span>
+        {/if}
         <span class="song">
           <Marquee class="title" active={hovered === item.entryId && !drag}>{item.track.title}</Marquee>
           <span class="artist">
@@ -177,23 +195,17 @@
             {:else}
               {item.track.artists.join(", ")}
             {/if}
+            {#if item.addedBy}<span class="added">· added by {item.addedBy}</span>{/if}
           </span>
         </span>
-        {#if item.addedBy}
-          <span class="added">added by {item.addedBy}</span>
-        {/if}
-        </button>
         {#if warning || !item.playableHere}
-          <span class="flag" title="Not everyone can play this"><Icon name="alert" size={14} /></span>
+          <span class="flag"><Icon name="alert" size={14} /></span>
         {/if}
-        <button
-          class="icon-btn remove"
-          disabled={!app.canControl}
-          title={app.lockedReason ?? "Remove from the queue"}
-          onclick={() => remove(item)}
-        >
-          <Icon name="trash" size={14} label="Remove {item.track.title}" />
-        </button>
+        {#if app.canControl}
+          <button class="icon-btn remove" title="Remove from the queue" onclick={() => remove(item)}>
+            <Icon name="trash" size={14} label="Remove {item.track.title}" />
+          </button>
+        {/if}
       </li>
     {/each}
   </ol>
@@ -235,8 +247,10 @@
   .grip {
     display: grid;
     place-items: center;
-    width: 20px;
+    flex: none;
+    width: 24px;
     height: 30px;
+    margin-right: -4px;
     padding: 0;
     border: 0;
     border-radius: var(--radius-sm);
@@ -256,18 +270,6 @@
     cursor: grabbing;
   }
 
-  .play {
-    min-width: 0;
-    flex: 1;
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    height: 100%;
-    padding: 0;
-    border: 0;
-    background: none;
-    text-align: left;
-  }
   .play-mark {
     position: absolute;
     inset: 0;
@@ -279,26 +281,17 @@
     opacity: 0;
     transition: opacity var(--fast);
   }
-  .play:hover .play-mark,
-  .play:focus-visible .play-mark {
+  li:hover .play-mark,
+  .cover:focus-visible .play-mark {
     opacity: 1;
   }
+  /* Takes no room until the row is pointed at or focused. */
   .added {
-    flex: none;
-    max-width: 40%;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-    color: var(--text-3);
-    font-size: 11.5px;
-    opacity: 0;
-    transition: opacity var(--base);
+    display: none;
   }
-  li:hover .added {
-    opacity: 1;
-  }
-  li.dragging .added {
-    opacity: 0;
+  li:hover .added,
+  li:focus-within .added {
+    display: inline;
   }
 
   .cover {
@@ -308,7 +301,9 @@
     flex: none;
     width: 32px;
     height: 32px;
+    padding: 0;
     overflow: hidden;
+    border: 0;
     border-radius: var(--radius-sm);
     background: var(--surface-2);
     color: var(--text-3);

@@ -180,7 +180,10 @@ pub fn label_activity(activity: &Activity) -> (Group, Flash) {
             info("skip", "Skipped: nobody can play it".to_owned()),
         ),
         Skipped { by: who } => (Group::Playback, info("skip", by("Skipped", who))),
-        Seeked { by: who } => (Group::Playback, info("seek", by("Seeked", who))),
+        Seeked { by: who } => (
+            Group::Playback,
+            info("seek", format!("{} jumped in the song", someone(who))),
+        ),
         Played { by: who, title } => (
             Group::Playback,
             info("play", format!("{} played “{title}”", someone(who))),
@@ -414,6 +417,10 @@ mod tests {
         let text = |a: Activity| label_activity(&a).1.text;
         assert_eq!(text(Activity::Paused { by: lily() }), "Paused by Lily");
         assert_eq!(text(Activity::Skipped { by: lily() }), "Skipped by Lily");
+        assert_eq!(
+            text(Activity::Seeked { by: lily() }),
+            "Lily jumped in the song"
+        );
         assert_eq!(
             text(Activity::Skipped { by: None }),
             "Skipped: nobody can play it"

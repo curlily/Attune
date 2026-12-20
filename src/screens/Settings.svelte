@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { slide } from "svelte/transition";
+  import { fadeOverflow, radioKeys } from "../lib/actions";
+  import { slide } from "../lib/motion";
   import { api, errorText } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import Icon from "../lib/Icon.svelte";
@@ -97,13 +98,17 @@
   let serverSaved = $state(false);
   let serverSavedTimer: ReturnType<typeof setTimeout> | undefined;
 
-  let changed = $derived(name.trim() !== (app.settings?.displayName ?? ""));
   let serverChanged = $derived(serverUrl.trim() !== (app.settings?.serverUrl ?? ""));
   let inJam = $derived(app.screen === "jam");
 
-  async function save(event: SubmitEvent) {
-    event.preventDefault();
-    error = null;
+  let nameError = $state<string | null>(null);
+  /** Saved like the switches: when it's done being typed. */
+  async function saveName() {
+    if (name.trim() === (app.settings?.displayName ?? "")) {
+      nameError = null;
+      return;
+    }
+    nameError = null;
     try {
       app.settings = await api.updateSettings({ displayName: name });
       name = app.settings.displayName ?? "";
@@ -111,7 +116,7 @@
       clearTimeout(savedTimer);
       savedTimer = setTimeout(() => (saved = false), 2000);
     } catch (failure) {
-      error = errorText(failure);
+      nameError = errorText(failure);
     }
   }
 
@@ -154,6 +159,8 @@
   }
 
   async function disconnect() {
+    // Leaves the session too: asks again, like "Leave".
+    if (inJam && !app.pressLeave()) return;
     try {
       await api.disconnectProvider();
       app.connected = null;
@@ -166,26 +173,51 @@
   }
 </script>
 
-<div class="settings scroll">
+<div class="settings scroll" use:fadeOverflow>
   <button class="btn ghost back" onclick={() => (app.showSettings = false)}>
     <Icon name="back" size={14} /> Back
   </button>
 
-  <form onsubmit={save}>
-    <label class="label" for="name">Your name</label>
-    <input id="name" class="field" bind:value={name} maxlength="32" autocomplete="off" />
+  {#if updates.available}
+    <button class="nav-row update" onclick={() => updates.show()}>
+      <span class="switch-text"><span class="switch-label">Attune {updates.available.version} is available</span></span>
+      <span class="nav-arrow"><Icon name="chevron" size={14} /></span>
+    </button>
+  {/if}
+
+  <form
+    onsubmit={(event) => {
+      event.preventDefault();
+      void saveName();
+    }}
+  >
+    <div class="label-row">
+      <label class="label" for="name">Your name</label>
+      <span class="saved" role="status">{#if saved}<Icon name="check" size={12} /> Saved{/if}</span>
+    </div>
+    <input
+      id="name"
+      class="field"
+      bind:value={name}
+      onblur={saveName}
+      maxlength="32"
+      autocomplete="off"
+      aria-invalid={nameError !== null}
+      aria-describedby="name-error"
+    />
+    {#if nameError}
+      <p class="error-text" id="name-error" role="alert" transition:slide={{ duration: 160 }}>{nameError}</p>
+    {/if}
     {#if inJam}
       <p class="hint">Others see a new name the next time you join a session.</p>
     {/if}
-
-    {#if error}<p class="error-text" transition:slide={{ duration: 160 }}>{error}</p>{/if}
-
-    <button class="btn wide" class:primary={changed} type="submit" disabled={!changed && !saved}>
-      {#if saved}<Icon name="check" size={14} /> Saved{:else}Save{/if}
-    </button>
   </form>
 
+  {#if error}<p class="error-text" role="alert" transition:slide={{ duration: 160 }}>{error}</p>{/if}
+
   <div class="divider"></div>
+
+  <h2 class="section-title">Startup</h2>
 
   <button
     class="switch-row"
@@ -220,6 +252,9 @@
     </button>
   {/if}
 
+  <div class="divider"></div>
+
+  <h2 class="section-title">Sessions</h2>
   <button
     class="switch-row"
     role="switch"
@@ -251,6 +286,9 @@
     <span class="switch" class:on={app.settings?.othersCanControl === true}><span></span></span>
   </button>
 
+  <div class="divider"></div>
+
+  <h2 class="section-title">Discord and overlay</h2>
   <button
     class="switch-row"
     role="switch"
@@ -279,7 +317,7 @@
     </button>
   {/if}
 
-  <button class="nav-row" onclick={() => (app.settingsPage = "overlay")}>
+  <button id="overlay-row" class="nav-row" onclick={() => (app.settingsPage = "overlay")}>
     <span class="switch-text">
       <span class="switch-label">Overlay</span>
       <span class="switch-hint">Notifications over games</span>
@@ -290,12 +328,12 @@
 
   <div class="divider"></div>
 
-  <p class="section-title">Theme</p>
-  <div class="segmented" role="radiogroup" aria-label="Theme">
-    <button role="radio" aria-checked={app.theme === "attune"} onclick={() => app.setTheme("attune")}>
+  <h2 class="section-title">Theme</h2>
+  <div class="segmented" role="radiogroup" aria-label="Theme" use:radioKeys>
+    <button role="radio" aria-checked={app.theme === "attune"} tabindex={app.theme === "attune" ? 0 : -1} onclick={() => app.setTheme("attune")}>
       Attune
     </button>
-    <button role="radio" aria-checked={app.theme === "auto"} onclick={() => app.setTheme("auto")}>
+    <button role="radio" aria-checked={app.theme === "auto"} tabindex={app.theme === "auto" ? 0 : -1} onclick={() => app.setTheme("auto")}>
       {#if app.connected}<ProviderLogo provider={app.connected} size={13} />{/if}
       Match {app.connected ? app.providerName : "music app"}
     </button>
@@ -303,14 +341,14 @@
 
   <div class="divider"></div>
 
-  <p class="section-title">Music app</p>
+  <h2 class="section-title">Music app</h2>
   <div class="app-row">
     {#if app.connected}
       <ProviderLogo provider={app.connected} size={16} />
       <span>{app.providerName}</span>
       <span class="spacer"></span>
-      <button class="btn small" onclick={disconnect}>
-        {inJam ? "Leave and disconnect" : "Disconnect"}
+      <button class="btn small" class:confirm={inJam && app.confirmLeave} onclick={disconnect}>
+        {!inJam ? "Disconnect" : app.confirmLeave ? "Leave session?" : "Leave and disconnect"}
       </button>
     {:else}
       <span class="muted">Not connected</span>
@@ -354,7 +392,7 @@
         {/if}
         <p class="hint">Change this only if you run your own Attune server.</p>
         {#if serverError}
-          <p class="error-text" transition:slide={{ duration: 160 }}>{serverError}</p>
+          <p class="error-text" role="alert" transition:slide={{ duration: 160 }}>{serverError}</p>
         {/if}
         <button
           class="btn wide"
@@ -366,7 +404,7 @@
         </button>
       </form>
 
-      <p class="section-title">Updates</p>
+      <h3 class="section-title">Updates</h3>
       <div class="app-row">
         <span>Attune {updates.version ?? ""}</span>
         <span class="spacer"></span>
@@ -380,15 +418,15 @@
         </button>
       </div>
       {#if updateResult}
-        <p class="hint" transition:slide={{ duration: 160 }}>{updateResult}</p>
+        <p class="hint" role="status" transition:slide={{ duration: 160 }}>{updateResult}</p>
       {/if}
 
-      <p class="section-title">Bug reports</p>
+      <h3 class="section-title">Bug reports</h3>
       <div class="app-row">
         <button class="btn small" onclick={saveLog}>Save log</button>
       </div>
       {#if logResult}
-        <p class="hint" transition:slide={{ duration: 160 }}>{logResult}</p>
+        <p class="hint" role="status" transition:slide={{ duration: 160 }}>{logResult}</p>
       {/if}
     </div>
   {/if}
@@ -409,6 +447,28 @@
 
   form .label {
     margin-top: 12px;
+  }
+  .label-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+  }
+  .saved {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--success);
+    font-size: 11.5px;
+  }
+  .confirm {
+    border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+    background: var(--danger-tint);
+    color: var(--danger);
+  }
+  .nav-row.update {
+    margin: 4px 0;
+    min-height: 24px;
+    color: var(--accent);
   }
   .mono {
     font-family: var(--font-mono);
@@ -489,6 +549,7 @@
     align-items: center;
     gap: 4px;
     width: 100%;
+    min-height: 24px;
     padding: 2px 0;
     border: 0;
     background: none;

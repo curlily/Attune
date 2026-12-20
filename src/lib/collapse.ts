@@ -4,6 +4,7 @@
 // flex items that grow into the room left over (where `height` is ignored).
 
 import { cubicOut } from "svelte/easing";
+import { prefersReducedMotion } from "svelte/motion";
 import type { TransitionConfig } from "svelte/transition";
 
 export function collapse(node: HTMLElement, { duration = 220 } = {}): TransitionConfig {
@@ -15,7 +16,7 @@ export function collapse(node: HTMLElement, { duration = 220 } = {}): Transition
     "padding-bottom": parseFloat(style.paddingBottom),
   };
   return {
-    duration,
+    duration: prefersReducedMotion.current ? 0 : duration,
     easing: cubicOut,
     css: (t) =>
       `overflow: hidden; opacity: ${t}; max-height: ${t * height}px; min-height: 0;` +

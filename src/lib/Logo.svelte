@@ -1,85 +1,226 @@
-<script lang="ts" module>
-  // The Attune mark: a cat's head and ears over three bars, which read both
-  // as a sound wave and as the cat's face (two eyes and a low nose). Drawn
-  // as vectors so it stays sharp at any size; the same face at every size.
-  //
-  // This is the master for src-tauri/icons. Render it with a transparent
-  // background: 1024 px with the tile for `npx tauri icon <png>`, then 16 px
-  // natively into icon.ico (crisper than a downscale), the tile with swapped
-  // colours as icon-light.png, and the bare face for tray.png. The app icon
-  // keeps the tile (it must show on any background: taskbar, Alt+Tab,
-  // Start, Explorer); the tray, like the system's own tray icons, uses the
-  // bare face, recoloured for a light taskbar.
-
-  const HEAD =
-    "M279 882C279 560 330 433 450 433C560 433 680 545 760 638Q966 564 1172 638C1252 545 1372 433 1482 433C1602 433 1653 560 1653 882";
-  const FACE = {
-    stroke: 170,
-    bars: "M650 990V1250M966 1210V1300M1282 990V1250",
-    bottom: 1300,
-  };
-  /** The tile's side; the face is drawn on the same grid. */
-  const TILE = 1932;
-  /** Margin around the face on the tile. */
-  const MARGIN = 0.1;
-</script>
-
 <script lang="ts">
+  // The Attune cat (see cat.ts, the master drawing). With `background`, the
+  // app icon's dark rounded tile; without, the bare head in the text colour.
+  // With `animated` it lives in a small loop for its pose (the header shows
+  // the session's state so); with Windows' animation effects off it holds
+  // the still pose.
+  import { prefersReducedMotion } from "svelte/motion";
+  import { catMarkup, viewBox, type Pose } from "./cat";
+
   let {
     size = 18,
     background = true,
+    pose = "rest",
+    animated = false,
   }: {
     size?: number;
-    /** The dark rounded tile (the app icon); without it, just the face. */
     background?: boolean;
+    pose?: Pose;
+    animated?: boolean;
   } = $props();
 
-  // The face's extent, strokes included.
-  let box = $derived.by(() => {
-    const half = FACE.stroke / 2;
-    const x = 279 - half;
-    const y = 433 - half;
-    return { x, y, width: 1653 + half - x, height: FACE.bottom + half - y };
-  });
-
-  // On the tile: scaled to fill it, less the margin, and centred.
-  let fit = $derived.by(() => {
-    const scale = (TILE * (1 - 2 * MARGIN)) / Math.max(box.width, box.height);
-    const x = (TILE - box.width * scale) / 2 - box.x * scale;
-    const y = (TILE - box.height * scale) / 2 - box.y * scale;
-    return `translate(${x} ${y}) scale(${scale})`;
-  });
-
-  // Without the tile: a square view just around the face.
-  let viewBox = $derived.by(() => {
-    if (background) return `0 0 ${TILE} ${TILE}`;
-    const side = Math.max(box.width, box.height);
-    const x = box.x - (side - box.width) / 2;
-    const y = box.y - (side - box.height) / 2;
-    return `${x} ${y} ${side} ${side}`;
-  });
+  const id = $props.id();
+  // The tile's side on the cat's grid, and its corner radius.
+  const TILE_MARGIN = 0.14;
+  let box = $derived(viewBox(background ? TILE_MARGIN : 0));
+  let tile = $derived(box.split(" ").map(Number));
+  let live = $derived(animated && !prefersReducedMotion.current);
 </script>
 
-<svg width={size} height={size} {viewBox} aria-hidden="true" data-tauri-drag-region>
+<svg
+  width={size}
+  height={size}
+  viewBox={box}
+  class:live
+  data-pose={pose}
+  style:color={background ? "#fff" : undefined}
+  aria-hidden="true"
+  data-tauri-drag-region
+>
   {#if background}
-    <rect width={TILE} height={TILE} rx="520" fill="#1a1b23" />
+    <rect x={tile[0]} y={tile[1]} width={tile[2]} height={tile[3]} rx={tile[2] * 0.27} fill="#1a1b23" />
   {/if}
-  <g
-    transform={background ? fit : undefined}
-    fill="none"
-    stroke={background ? "#fff" : "currentColor"}
-    stroke-width={FACE.stroke}
-    stroke-linecap="round"
-    stroke-linejoin="round"
-  >
-    <path d={HEAD} />
-    <path d={FACE.bars} />
-  </g>
+  {#key pose}
+    <g class="pose">{@html catMarkup(pose, `cat-${id}`)}</g>
+  {/key}
 </svg>
 
 <style>
   svg {
     flex: none;
     display: block;
+    /* The Z's of the sleeping cat reach past the head. */
+    overflow: visible;
+  }
+
+  /* Every loop starts and ends on the still pose, so nothing jumps when one
+     begins or stops. Moves ease with a little overshoot, so they land
+     springy rather than mechanical. Lengths are the drawing's units: the
+     head is 88 wide, 22 px in the header, so 4 units make a pixel. */
+  .live :global(:is(.pose, .cat, .z1, .z2)) {
+    transform-box: view-box;
+    transform-origin: 50px 89px;
+  }
+
+  /* A new face pops in. */
+  .live :global(.pose) {
+    animation: pop 420ms var(--ease-spring);
+  }
+
+  /* No session: breathing slowly, Z's floating up. */
+  .live[data-pose="asleep"] :global(.cat) {
+    animation: breathe 4.4s ease-in-out infinite;
+  }
+  .live[data-pose="asleep"] :global(:is(.z1, .z2)) {
+    animation: float 3.2s ease-in-out infinite;
+  }
+  .live[data-pose="asleep"] :global(.z2) {
+    animation-delay: 1.6s;
+  }
+
+  /* In sync: bobbing to the music, an ear flicking now and then. */
+  .live[data-pose="happy"] :global(.cat) {
+    animation: bob 2.4s infinite;
+  }
+  .live[data-pose="happy"] :global(.ear-r) {
+    animation: flick 4.8s infinite;
+  }
+
+  /* Catching up: a soft, squishy hop. */
+  .live[data-pose="hurry"] :global(.cat) {
+    animation: hop 0.7s infinite;
+  }
+
+  /* Stepped out: a lazy sway, one ear perking up. */
+  .live[data-pose="relaxed"] :global(.cat) {
+    animation: lull 6s infinite;
+  }
+  .live[data-pose="relaxed"] :global(.ear-l) {
+    animation: flick 5.2s 1.3s infinite;
+  }
+
+  /* Out of sync: a shudder that dies down, now and then. */
+  .live[data-pose="worried"] :global(.cat) {
+    animation: shudder 2.6s infinite;
+  }
+
+  @keyframes pop {
+    from {
+      transform: scale(0.84);
+    }
+  }
+  @keyframes breathe {
+    50% {
+      transform: scale(1.04, 0.965);
+    }
+  }
+  @keyframes float {
+    0% {
+      opacity: 0;
+      transform: translate(-4px, 6px);
+    }
+    30% {
+      opacity: 1;
+      transform: translate(1px, 1px);
+    }
+    65% {
+      opacity: 1;
+      transform: translate(-2px, -4px);
+    }
+    100% {
+      opacity: 0;
+      transform: translate(4px, -10px);
+    }
+  }
+  @keyframes bob {
+    0%,
+    50% {
+      transform: none;
+      animation-timing-function: cubic-bezier(0.45, 0, 0.3, 1.4);
+    }
+    25% {
+      transform: rotate(-6deg);
+      animation-timing-function: cubic-bezier(0.5, 0, 0.4, 1.25);
+    }
+    75% {
+      transform: rotate(6deg);
+      animation-timing-function: cubic-bezier(0.5, 0, 0.4, 1.25);
+    }
+  }
+  /* Ears change shape rather than turn: each one blends into its flicked
+     shape (cat.ts's --flick) and back, twice, the way a cat's ear twitches. */
+  @keyframes flick {
+    0%,
+    84%,
+    91%,
+    98%,
+    100% {
+      d: var(--ear);
+      animation-timing-function: cubic-bezier(0.3, 0, 0.2, 1);
+    }
+    87.5%,
+    94.5% {
+      d: var(--flick);
+      animation-timing-function: cubic-bezier(0.4, 0, 0.3, 1.3);
+    }
+  }
+  @keyframes hop {
+    0%,
+    100% {
+      transform: none;
+      animation-timing-function: cubic-bezier(0.4, 0, 0.6, 1);
+    }
+    18% {
+      transform: scale(1.07, 0.92);
+      animation-timing-function: cubic-bezier(0.3, 0, 0.3, 1);
+    }
+    50% {
+      transform: translateY(-6px) scale(0.95, 1.06);
+      animation-timing-function: cubic-bezier(0.5, 0, 0.7, 0.6);
+    }
+    78% {
+      transform: scale(1.09, 0.9);
+      animation-timing-function: cubic-bezier(0.3, 0, 0.3, 1.5);
+    }
+  }
+  @keyframes lull {
+    0%,
+    100% {
+      transform: none;
+      animation-timing-function: cubic-bezier(0.45, 0, 0.35, 1.15);
+    }
+    50% {
+      transform: rotate(-3.5deg);
+      animation-timing-function: cubic-bezier(0.45, 0, 0.35, 1.15);
+    }
+  }
+  @keyframes shudder {
+    0%,
+    58%,
+    84%,
+    100% {
+      transform: none;
+      animation-timing-function: ease-in-out;
+    }
+    62% {
+      transform: rotate(-4deg) scale(0.98, 1.02);
+      animation-timing-function: ease-in-out;
+    }
+    66.5% {
+      transform: rotate(3.5deg);
+      animation-timing-function: ease-in-out;
+    }
+    71% {
+      transform: rotate(-2.4deg);
+      animation-timing-function: ease-in-out;
+    }
+    75.5% {
+      transform: rotate(1.4deg);
+      animation-timing-function: ease-in-out;
+    }
+    80% {
+      transform: rotate(-0.6deg);
+      animation-timing-function: ease-in-out;
+    }
   }
 </style>

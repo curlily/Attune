@@ -27,6 +27,9 @@ export interface Toast {
   action?: { label: string; run: () => void };
 }
 
+/** Opens Attune and joins, or offers the download (site/join.js). */
+const JOIN_PAGE = "https://curlily.github.io/Attune/?join=";
+
 const TOAST_MS = 5000;
 /** The window's width (page px), always: tauri.conf.json fixes it too. */
 export const WINDOW_WIDTH = 380;
@@ -94,6 +97,15 @@ class App {
   code = $state<string | null>(null);
   rejoinCode = $state<string | null>(null);
   toasts = $state<Toast[]>([]);
+  /** Why the music app stepped out by itself ("advertisement", "preview"),
+   *  while it's out; null when the user stepped out. */
+  interruption = $state<string | null>(null);
+  /** The music apps couldn't be looked up, in words. */
+  providersError = $state<string | null>(null);
+  /** "Leave" was pressed once and asks again. */
+  confirmLeave = $state(false);
+  /** Height of the session view's buttons, which messages stay clear of. */
+  footerHeight = $state(0);
   #showSettings = $state(false);
   /** Which settings page is open: the list, or one of its sub-pages. */
   settingsPage = $state<"main" | "overlay">("main");
@@ -281,8 +293,10 @@ class App {
       this.providers = overview.providers;
       this.connected = overview.connected;
       this.autoConnecting = overview.connected ? null : overview.connecting;
+      this.providersError = null;
     } catch (error) {
-      this.toast(errorText(error), "error");
+      // Asked again every few seconds: shown in place, not as a message.
+      this.providersError = errorText(error);
     }
   }
 
@@ -311,6 +325,53 @@ class App {
     this.status = null;
     this.code = null;
     await this.setHeight(FULL_HEIGHT);
+  }
+
+  async copyCode() {
+    await this.#copy(this.code, `Copied ${this.code}`);
+  }
+
+  async copyLink() {
+    await this.#copy(this.code && JOIN_PAGE + this.code, "Copied the link");
+  }
+
+  async #copy(text: string | null, done: string) {
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+      this.toast(done, "success");
+    } catch {
+      this.toast("Copying didn't work. Try again.", "error");
+    }
+  }
+
+  /** Follow the session again. */
+  async resync() {
+    await api.resync().catch((error) => this.toast(errorText(error), "error"));
+  }
+
+  async stepOut() {
+    this.interruption = null;
+    await api.stepOut().catch((error) => this.toast(errorText(error), "error"));
+  }
+
+  #confirmTimer: ReturnType<typeof setTimeout> | undefined;
+  #confirmSince = 0;
+
+  /**
+   * Leaving takes two presses. Returns whether this one counts: the second,
+   * unless it came so fast that it's the other half of a double-click.
+   */
+  pressLeave(): boolean {
+    clearTimeout(this.#confirmTimer);
+    if (this.confirmLeave && Date.now() - this.#confirmSince > 400) {
+      this.confirmLeave = false;
+      return true;
+    }
+    if (!this.confirmLeave) this.#confirmSince = Date.now();
+    this.confirmLeave = true;
+    this.#confirmTimer = setTimeout(() => (this.confirmLeave = false), 3000);
+    return false;
   }
 
   toast(text: string, tone: Tone = "info", action?: Toast["action"]) {
@@ -400,6 +461,8 @@ class App {
       void this.refreshRejoin();
       return;
     }
+    // Back from an ad or preview: its reason is over.
+    if (this.status?.sync === "steppedOut" && status.sync !== "steppedOut") this.interruption = null;
     this.status = status;
     this.#removeUnplayable();
   }
@@ -408,35 +471,29 @@ class App {
     const provider = this.providerName;
     switch (notice.kind) {
       case "interrupted":
-        this.toast(
-          notice.reason === "preview"
-            ? `${this.providerName} only plays previews without a subscription. You'll follow again once it plays full songs.`
-            : `An ad is playing on ${this.providerName}. You'll rejoin when it's over.`,
-          "info",
-        );
+        // The session view says it for as long as it lasts.
+        this.interruption = notice.reason;
         break;
       case "notAllowed":
-        this.toast(`Only ${notice.host} can change what's playing, so your change was undone.`, "warning", {
+        this.toast(`Undone: only ${notice.host} controls playback`, "warning", {
           label: "Step out",
-          run: () => {
-            api.stepOut().catch((error) => this.toast(errorText(error), "error"));
-          },
+          run: () => void this.stepOut(),
         });
         break;
       case "queueEditUndone":
-        this.toast("Someone changed the queue at the same time, so your change was undone.", "warning");
+        this.toast("Undone: the queue had just changed", "warning");
         break;
       case "songUnavailable":
-        this.toast(`“${notice.title}” isn't on ${provider}. You'll rejoin at the next song.`, "warning");
+        this.toast(`“${notice.title}” isn't on ${provider}`, "warning");
         break;
       case "resynced":
         this.toast("Back in sync", "success");
         break;
       case "desynchronized":
-        this.toast(`Stopped following: ${notice.message}`, "error");
+        // The session view says so, with what to do, while it lasts.
         break;
       case "serverError":
-        this.toast(notice.message, "error");
+        this.toast("The server had a problem", "error");
         break;
       case "ended":
         this.toast(notice.reason === "left" ? "You left the session" : "The session has ended", "info");

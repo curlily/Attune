@@ -1,6 +1,7 @@
 // Each music app's signature colour, for its logo and the "match" theme,
 // in a shade for each mode. `accent` is used for text and marks on the
 // background, `strong` fills buttons, `onAccent` is text on those fills.
+// Both pairs keep 4.5:1, so some are a little off the brand's own shade.
 
 export type Mode = "dark" | "light";
 
@@ -18,15 +19,15 @@ export const PROVIDER_COLORS: Record<string, Record<Mode, ProviderColors>> = {
   },
   spotify: {
     dark: { accent: "#1ed760", strong: "#1db954", onAccent: "#04130a" },
-    light: { accent: "#13843d", strong: "#1db954", onAccent: "#04130a" },
+    light: { accent: "#016e2f", strong: "#1db954", onAccent: "#04130a" },
   },
   youtubemusic: {
-    dark: { accent: "#ff5266", strong: "#ff0033", onAccent: "#ffffff" },
-    light: { accent: "#d4002b", strong: "#ff0033", onAccent: "#ffffff" },
+    dark: { accent: "#fe6572", strong: "#eb002e", onAccent: "#ffffff" },
+    light: { accent: "#b90325", strong: "#eb002e", onAccent: "#ffffff" },
   },
   applemusic: {
-    dark: { accent: "#ff4e6b", strong: "#fa2d48", onAccent: "#ffffff" },
-    light: { accent: "#d60f2d", strong: "#fa2d48", onAccent: "#ffffff" },
+    dark: { accent: "#ff6478", strong: "#e90d3a", onAccent: "#ffffff" },
+    light: { accent: "#b90223", strong: "#e90d3a", onAccent: "#ffffff" },
   },
 };
 

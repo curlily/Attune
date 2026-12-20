@@ -19,9 +19,18 @@ class Updates {
   progress = $state<number | null>(null);
   error = $state<string | null>(null);
 
-  /** Whether to show the offer now. */
+  /** Asked for from Settings: shown even during a session. */
+  requested = $state(false);
+
+  /** Whether there's an offer not yet put off. During a session it waits
+   *  behind a dot on Settings, unless asked for. */
   get offered(): boolean {
     return this.available !== null && !this.postponed;
+  }
+
+  show() {
+    this.postponed = false;
+    this.requested = true;
   }
 
   async init() {
@@ -47,7 +56,7 @@ class Updates {
     this.error = null;
     try {
       this.available = await api.checkForUpdate(false);
-      this.postponed = false;
+      this.show();
       return this.available !== null;
     } finally {
       this.checking = false;
@@ -71,6 +80,7 @@ class Updates {
 
   later() {
     this.postponed = true;
+    this.requested = false;
     this.error = null;
   }
 

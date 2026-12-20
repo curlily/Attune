@@ -138,6 +138,7 @@
     <div
       class="pill {pill.tone}"
       class:dim
+      class:busy={pill.icon === "refresh"}
       class:reduced
       style:width="{contentWidth + 22}px"
       in:edge={{ toward: bottom ? 6 : -6 }}
@@ -190,12 +191,12 @@
     transition:
       width 260ms var(--ease-out),
       border-color 260ms,
-      opacity var(--base);
+      background 260ms;
   }
   .pill.reduced {
     transition:
       border-color 120ms,
-      opacity 120ms;
+      background 120ms;
   }
   /* The tone tints the outline too, and fades between tones. */
   .pill.success {
@@ -207,10 +208,15 @@
   .pill.danger {
     border-color: color-mix(in oklab, var(--danger) 45%, var(--border-strong));
   }
-  /* The song, while nothing else is up: there, but out of the way. */
+  /* The song, while nothing else is up: there, but out of the way. Only the
+     pill fades, not its text, which has to read over any game. */
   .pill.dim {
-    opacity: 0.6;
+    border-color: transparent;
+    background: color-mix(in oklab, var(--surface-2) 75%, transparent);
     font-weight: 500;
+  }
+  .pill.dim .glyph {
+    color: inherit;
   }
 
   /* Contents sit on top of each other while one rolls out and the next in. */
@@ -246,6 +252,9 @@
     display: grid;
     color: var(--accent);
     animation: pop 300ms var(--ease-spring);
+  }
+  .busy .glyph {
+    color: var(--busy);
   }
   .success .glyph {
     color: var(--success);

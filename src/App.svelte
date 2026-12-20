@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
-  import { fade, fly } from "svelte/transition";
+  import { onMount, tick, untrack } from "svelte";
+  import { fade, fly } from "./lib/motion";
   import { cubicOut } from "svelte/easing";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { getCurrentWebviewWindow } from "@tauri-apps/api/webviewWindow";
@@ -8,6 +8,7 @@
   import { api, errorText } from "./lib/api";
   import Icon from "./lib/Icon.svelte";
   import Logo from "./lib/Logo.svelte";
+  import { catPose } from "./lib/status";
   import Toasts from "./lib/Toasts.svelte";
   import UpdateOffer from "./lib/UpdateOffer.svelte";
   import { updates } from "./lib/updates.svelte";
@@ -68,6 +69,45 @@
     wasInSession = inSession;
   });
 
+  /** Esc goes back one step. */
+  function onKey(event: KeyboardEvent) {
+    if (event.key !== "Escape" || event.defaultPrevented || app.tiny) return;
+    if (app.confirmLeave) app.confirmLeave = false;
+    else if (app.showSettings) {
+      // A name being typed is saved when its field loses focus.
+      (document.activeElement as HTMLElement | null)?.blur();
+      if (app.settingsPage === "overlay") app.settingsPage = "main";
+      else app.showSettings = false;
+    } else if (updates.offered && !updates.installing) updates.later();
+    else if (app.choosingProvider && app.connected) app.choosingProvider = false;
+  }
+
+  // A new screen takes the focused control away: without this, Tab starts
+  // over from the top and a screen reader says nothing. Back from a page,
+  // focus returns to what opened it; else it goes to the title.
+  let page = $derived(app.showSettings ? `settings-${app.settingsPage}` : app.screen);
+  let lastPage: string | null = null;
+  $effect(() => {
+    const to = page;
+    const from = lastPage;
+    lastPage = to;
+    if (from === null || from === "loading" || from === to) return;
+    void tick().then(() => {
+      if (document.activeElement && document.activeElement !== document.body) {
+        // Still on a control of the screen that's fading out?
+        const screen = document.activeElement.closest(".screen");
+        if (!screen || screen === [...document.querySelectorAll(".screen")].at(-1)) return;
+      }
+      const opener =
+        from === "settings-overlay" && to === "settings-main"
+          ? "overlay-row"
+          : from.startsWith("settings") && !to.startsWith("settings")
+            ? "settings-button"
+            : "title";
+      document.getElementById(opener)?.focus();
+    });
+  });
+
   /** The window has no frame: this strip along the bottom resizes it. */
   function startResize(event: PointerEvent) {
     if (event.button !== 0 || app.screen !== "jam") return;
@@ -113,6 +153,8 @@
   }
 </script>
 
+<svelte:window onkeydown={onKey} />
+
 <div class="window" bind:this={windowElement}>
 {#if app.tiny}
   <Mini />
@@ -120,16 +162,13 @@
   <div class="shell" in:fade={{ duration: 200 }}>
     <!-- No window frame: the header is where the window is dragged. -->
     <header data-tauri-drag-region>
-      <Logo background={false} />
-      <h1 data-tauri-drag-region>{title}</h1>
+      <Logo size={22} background={false} animated pose={catPose(app.screen === "jam" ? (app.status?.sync ?? null) : null)} />
+      <h1 id="title" tabindex="-1" data-tauri-drag-region>{title}</h1>
       {#if app.screen === "jam" && app.code && !app.showSettings}
         <button
           class="code"
           title="Copy the join code"
-          onclick={async () => {
-            await navigator.clipboard.writeText(app.code!);
-            app.toast(`Copied ${app.code}. Share it so others can join.`, "success");
-          }}
+          onclick={() => app.copyCode()}
         >
           {app.code}
           <Icon name="copy" size={13} />
@@ -143,12 +182,14 @@
       {/if}
       {#if app.screen !== "loading" && app.screen !== "firstRun"}
         <button
+          id="settings-button"
           class="icon-btn"
           title="Settings"
           aria-pressed={app.showSettings}
           onclick={() => (app.showSettings = !app.showSettings)}
         >
-          <Icon name="cog" label="Settings" />
+          <Icon name="cog" label={updates.offered ? "Settings, update available" : "Settings"} />
+          {#if updates.offered && !app.showSettings}<span class="update-dot"></span>{/if}
         </button>
       {/if}
       <button
@@ -166,7 +207,7 @@
 
     <main>
       {#if failure}
-        <p class="failure">Attune couldn't start: {failure}</p>
+        <p class="failure" role="alert">Attune couldn't start: {failure}</p>
       {:else if app.showSettings}
         <!-- A sub-page slides in from the right; back from it, Settings
              slides in from the left. -->
@@ -186,7 +227,9 @@
             in:fly|global={screenIntro()}
             out:fade={{ duration: 80 }}
           >
-            {#if app.screen === "firstRun"}
+            {#if app.screen === "loading"}
+              <p class="loading" role="status"><span class="spinner"></span> Starting…</p>
+            {:else if app.screen === "firstRun"}
               <FirstRun />
             {:else if app.screen === "connect"}
               <Connect />
@@ -265,6 +308,37 @@
   .code:hover {
     color: var(--text);
     border-color: var(--border-strong);
+  }
+
+  .update-dot {
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+  }
+
+  h1:focus {
+    outline: none;
+  }
+
+  /* Only if starting takes a moment. */
+  .loading {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    height: 100%;
+    margin: 0;
+    color: var(--text-2);
+    animation: appear 200ms 300ms both;
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
   }
 
   .spacer {

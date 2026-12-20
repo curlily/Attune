@@ -38,11 +38,13 @@
     bind:value={name}
     oninput={() => (error = null)}
     maxlength="32"
+    aria-invalid={error !== null}
+    aria-describedby="name-error"
     placeholder="Your name"
     autocomplete="off"
     autofocus
   />
-  {#if error}<p class="error-text">{error}</p>{/if}
+  {#if error}<p class="error-text" id="name-error" role="alert">{error}</p>{/if}
 
   <button class="btn primary wide" type="submit" aria-busy={saving}>Continue</button>
 </form>

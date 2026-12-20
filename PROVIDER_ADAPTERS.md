@@ -789,6 +789,10 @@ over CDP and calling MusicKit directly. The Rust controller attached to it and r
 session with YouTube Music (`live_pair`, Apple Music hosting). Not yet run signed in, with a
 subscription, or from the Attune app itself.
 
+**Covers** come from Apple's image hosts (`*.mzstatic.com`), which the app's content security
+policy has to allow (`img-src` in `src-tauri/tauri.conf.json`). Assumed: added from the host's
+name, not yet seen loading in the app.
+
 ### Why the web player and not the Windows app
 
 The Windows app (Microsoft Store, `AppleInc.AppleMusicWin_1.1792.39942.0`) was examined

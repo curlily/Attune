@@ -16,10 +16,12 @@ offer new versions themselves.
 
 1. Open Attune and connect your music app.
 2. **Create a session**, or **join** one with the four-letter code someone shared.
-3. Share your code (or an `attune://join/KWPZ` link) with whoever should listen along.
+3. Share your code or link with whoever should listen along: **Copy code** or
+   **Copy link**, shown while you're alone in the session.
 
-Attune then lives in the tray. Its icon shows the session at a glance: green in
-sync, amber catching up, red out of sync, grey stepped out.
+Attune then lives in the tray. Its icon shows the session at a glance: a green dot
+in sync, an amber ring catching up, reconnecting or waiting for the next song, a red
+cross out of sync, a grey bar stepped out.
 
 ## Music apps
 
@@ -276,7 +278,8 @@ tag. [`release.yml`](.github/workflows/release.yml) then builds, signs and
 publishes the NSIS installer.
 
 Installed copies check for a new release a few seconds after starting and offer
-**Update and restart**, **Later** or **Skip this version**; nothing is downloaded
+**Update and restart**, **Later** or **Skip this version** (during a session only a
+dot on Settings says so, and the offer opens from there); nothing is downloaded
 before the user chooses. Updates are signed, and the app refuses one that doesn't
 match the public key in `tauri.conf.json`.
 
@@ -292,6 +295,11 @@ The repository needs these Actions secrets:
 Keep a backup of the signing key: without it, installed copies can't update and
 would have to install the next version by hand.
 
+The cat is drawn once, in [`src/lib/cat.ts`](src/lib/cat.ts). After changing it, run
+`node scripts/render-icons.mjs`: it renders the app icons, the tray pictures (one per
+display scaling, 16 to 32 px) and the site's icon, and writes the cat into the
+installer pages and the site. Then render the installer images as below.
+
 The installer's sidebar and header images are HTML in
 [`src-tauri/installer/`](src-tauri/installer/), rendered to the BMPs NSIS needs by
 `scripts/render-installer-images.sh`; commit the BMPs after changing the HTML.
@@ -299,3 +307,7 @@ The installer's sidebar and header images are HTML in
 The download page is the static site in [`site/`](site/), published by
 [`pages.yml`](.github/workflows/pages.yml) when it changes. Its download button
 finds the latest installer through the GitHub API, falling back to the releases page.
+
+## License
+
+[MIT](LICENSE). The music services' names and logos belong to their owners.

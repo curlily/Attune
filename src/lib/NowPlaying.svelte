@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { fade } from "svelte/transition";
+  import { fade } from "./motion";
   import type { RuntimeStatus } from "./api";
   import { app } from "./app.svelte";
   import { currentCover, livePosition } from "./current.svelte";
@@ -7,12 +7,13 @@
   import Icon from "./Icon.svelte";
   import Marquee from "./Marquee.svelte";
   import { api, errorText } from "./api";
-  import { formatTime, ownBadge, showsOwnBadge } from "./status";
+  import { formatTime, ownBadge, ownHint, showsOwnBadge } from "./status";
 
   let { status }: { status: RuntimeStatus } = $props();
 
   let current = $derived(status.queue[0]);
   let badge = $derived(ownBadge(status.sync, status.behindMs));
+  let hint = $derived(ownHint(status.sync, app.interruption, app.providerName));
   let warning = $derived(status.warnings.find((w) => w.songsAhead === 0));
   const cover = currentCover(() => status);
   const playback = livePosition(() => status);
@@ -53,6 +54,9 @@
 <section class="now">
   <div class="art">
     <Cover url={cover.url} iconSize={22} animate />
+    {#if current && !status.playback.isPlaying}
+      <span class="paused-mark" transition:fade={{ duration: 120 }}><Icon name="pause" size={24} label="Paused" /></span>
+    {/if}
   </div>
   <div class="meta">
     {#if current}
@@ -66,7 +70,9 @@
       <p class="title">Nothing queued</p>
     {/if}
   </div>
+  <!-- Guests who can't change it see it only while it's on. -->
   {#if current}
+    {#if app.canControl || repeating}
     <button
       class="icon-btn repeat"
       class:on={repeating}
@@ -78,6 +84,7 @@
       <Icon name="repeat" size={15} label="Repeat" />
       {#if repeating}<span class="one" aria-hidden="true">1</span>{/if}
     </button>
+    {/if}
     {#if app.autoplayCounts}
       <button
         class="icon-btn autoplay"
@@ -93,7 +100,7 @@
 </section>
 
 {#if current}
-  <div class="timeline" class:paused={!status.playback.isPlaying} title={status.playback.isPlaying ? undefined : "Paused"}>
+  <div class="timeline" class:paused={!status.playback.isPlaying}>
     <span class="time">{formatTime(playback.position)}</span>
     <div class="progress" aria-hidden="true" use:playback.bar>
       <div class="bar" style:transform="scaleX({playback.fraction})"></div>
@@ -104,27 +111,26 @@
 
 <!-- Being in sync shows next to "you" in the listeners; this space is for
      anything else. -->
+<div class="announce" role="status">
 {#if showsOwnBadge(status)}
   <div class="badge {badge.tone}">
     {#if badge.busy}<span class="spinner"></span>{:else}<Icon name={badge.icon} size={14} />{/if}
     <span>{badge.text}</span>
-    {#if status.sync === "waitingForNextSong"}
-      <span class="hint">This song isn't on {app.providerName}.</span>
-    {/if}
+    {#if hint}<span class="hint">{hint}</span>{/if}
   </div>
 {/if}
+</div>
 
 {#if warning && warning.missingFor.length}
   <p class="warning">
     <Icon name="alert" size={13} />
     <span class="who">{warning.missingFor.join(", ")} can't play this song</span>
-    {#if !app.autoRemove}
+    {#if !app.autoRemove && app.canControl}
       <button
         class="skip"
         onclick={skip}
         aria-busy={skipping}
-        disabled={skipping || !app.canControl}
-        title={app.lockedReason ?? undefined}
+        disabled={skipping}
       >
         <Icon name="skip" size={12} /> Skip
       </button>
@@ -136,7 +142,7 @@
   /* Laid out in the session view's column: never squeezed by the lists. */
   .now,
   .timeline,
-  .badge,
+  .announce,
   p.warning {
     flex: none;
   }
@@ -167,6 +173,17 @@
     object-fit: cover;
   }
 
+  .paused-mark {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 0.55);
+    color: #fff;
+    backdrop-filter: blur(5px);
+  }
+
   .meta {
     min-width: 0;
     flex: 1;
@@ -184,8 +201,11 @@
     color: var(--accent);
   }
   .repeat:disabled {
-    opacity: 0.45;
     cursor: default;
+  }
+  /* Its "1" says it's on. */
+  .repeat.on::after {
+    content: none;
   }
   /* "1": the one song repeats. */
   .repeat .one {
@@ -288,9 +308,9 @@
     background: var(--surface-2);
     color: var(--text-2);
   }
-  .accent {
-    background: var(--accent-tint);
-    color: var(--accent);
+  .busy {
+    background: var(--busy-tint);
+    color: var(--busy);
   }
 
   p.warning {
@@ -312,7 +332,7 @@
     align-items: center;
     gap: 4px;
     flex: none;
-    height: 22px;
+    height: 24px;
     padding: 0 8px;
     border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
     border-radius: var(--radius-sm);

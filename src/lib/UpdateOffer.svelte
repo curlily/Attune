@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { fly, slide } from "svelte/transition";
+  import { fly, slide } from "./motion";
   import { cubicOut } from "svelte/easing";
   import { app } from "./app.svelte";
   import { updates } from "./updates.svelte";
@@ -14,25 +14,20 @@
 </script>
 
 <!-- Offered, never forced: nothing downloads until "Update and restart". -->
-{#if info && updates.offered && !app.tiny}
+{#if info && updates.offered && (updates.requested || updates.installing || !inSession) && !app.tiny}
   <div
     class="offer"
-    role="dialog"
+    role="region"
     aria-label="Update available"
     in:fly={{ y: -12, duration: 240, easing: cubicOut }}
     out:fly={{ y: -12, duration: 160 }}
   >
     <div class="head">
       <Icon name="refresh" size={15} />
-      <div class="text">
+      <div class="text" role="status">
         <strong>Attune {info.version} is available</strong>
         <span class="sub">You have {info.currentVersion}.</span>
       </div>
-      {#if !updates.installing}
-        <button class="icon-btn" title="Later" onclick={() => updates.later()}>
-          <Icon name="x" size={13} label="Later" />
-        </button>
-      {/if}
     </div>
 
     {#if info.notes}
@@ -64,7 +59,7 @@
       </p>
     {:else}
       {#if updates.error}
-        <p class="error-text" transition:slide={{ duration: 160 }}>{updates.error}</p>
+        <p class="error-text" role="alert" transition:slide={{ duration: 160 }}>{updates.error}</p>
       {/if}
       <div class="actions">
         <button class="btn primary" onclick={() => updates.install()}>
@@ -111,10 +106,6 @@
     flex-direction: column;
     gap: 2px;
   }
-  .head .icon-btn {
-    width: 22px;
-    height: 22px;
-  }
 
   .sub {
     margin: 0;
@@ -127,6 +118,7 @@
     align-items: center;
     gap: 4px;
     align-self: flex-start;
+    min-height: 24px;
     padding: 0;
     border: 0;
     background: none;
@@ -163,7 +155,7 @@
     font-size: 12px;
   }
   .actions .skip {
-    color: var(--text-3);
+    color: var(--text-2);
   }
   .spacer {
     flex: 1;

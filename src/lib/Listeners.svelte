@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { flip } from "svelte/animate";
-  import { fly } from "svelte/transition";
+  import { flip, fly } from "./motion";
   import { cubicOut } from "svelte/easing";
   import type { RuntimeStatus } from "./api";
   import Icon from "./Icon.svelte";
@@ -122,7 +121,7 @@
   .muted {
     color: var(--text-3);
   }
-  .accent {
-    color: var(--accent);
+  .busy {
+    color: var(--busy);
   }
 </style>

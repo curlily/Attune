@@ -1,5 +1,7 @@
 /* Design tokens. Every colour goes through a variable so more themes only
-   need another block like `:root` below. */
+   need another block like `:root` below. Text colours keep 4.5:1 (WCAG AA)
+   on the backgrounds they're used on, with every accent in lib/theme.ts;
+   --text-3 only on --bg and --surface-1. */
 :root {
   color-scheme: dark;
 
@@ -11,22 +13,27 @@
   --base-3: #282a30;
   --base-border: rgb(255 255 255 / 0.07);
   --base-border-strong: rgb(255 255 255 / 0.13);
+  /* Edges needed to see a control at all: 3:1 on the backgrounds. */
+  --border-field: #6a6e78;
 
   --text: #e9eaee;
   --text-2: #a4a8b2;
-  --text-3: #6f737d;
+  --text-3: #868a94;
 
-  --accent: #7b86ff;
-  --accent-strong: #5f6cf5;
-  --accent-tint: rgb(123 134 255 / 0.14);
+  --accent: #8491ff;
+  --accent-strong: #5a66ef;
+  --accent-tint: rgb(132 145 255 / 0.14);
   --on-accent: #ffffff;
 
+  /* "Catching up": never the accent, which Match can make green or red. */
+  --busy: #62b5e8;
+  --busy-tint: rgb(98 181 232 / 0.13);
   --success: #53c98f;
   --success-tint: rgb(83 201 143 / 0.13);
   --warning: #e6b34f;
   --warning-tint: rgb(230 179 79 / 0.13);
-  --danger: #f07474;
-  --danger-tint: rgb(240 116 116 / 0.13);
+  --danger: #fc7f7e;
+  --danger-tint: rgb(252 127 126 / 0.13);
 
   --radius-sm: 6px;
   --radius: 9px;
@@ -65,22 +72,25 @@
   --base-3: #dfe0e6;
   --base-border: rgb(0 0 0 / 0.08);
   --base-border-strong: rgb(0 0 0 / 0.14);
+  --border-field: #83868f;
 
   --text: #17181c;
   --text-2: #4f525b;
-  --text-3: #858893;
+  --text-3: #666973;
 
-  --accent: #5561ea;
+  --accent: #464dd5;
   --accent-strong: #4f5be4;
-  --accent-tint: rgb(85 97 234 / 0.11);
+  --accent-tint: rgb(70 77 213 / 0.11);
   --on-accent: #ffffff;
 
-  --success: #1d8f58;
-  --success-tint: rgb(29 143 88 / 0.11);
-  --warning: #a8670a;
+  --busy: #006296;
+  --busy-tint: rgb(0 98 150 / 0.11);
+  --success: #016b3e;
+  --success-tint: rgb(1 107 62 / 0.11);
+  --warning: #7a4800;
   --warning-tint: rgb(196 125 20 / 0.13);
-  --danger: #cf3a3a;
-  --danger-tint: rgb(207 58 58 / 0.1);
+  --danger: #a80318;
+  --danger-tint: rgb(168 3 24 / 0.1);
 }
 
 *,
@@ -150,7 +160,7 @@ button {
   color: var(--on-accent);
 }
 .btn.primary:hover {
-  background: var(--accent);
+  background: color-mix(in oklab, var(--accent-strong) 90%, #000);
 }
 .btn.danger {
   color: var(--danger);
@@ -171,6 +181,7 @@ button {
 }
 
 .icon-btn {
+  position: relative;
   display: inline-grid;
   place-items: center;
   width: 28px;
@@ -188,15 +199,26 @@ button {
   background: var(--surface-2);
   color: var(--text);
 }
+/* On: a dot below the icon too, not just its colour. */
 .icon-btn[aria-pressed="true"] {
   color: var(--accent);
+}
+.icon-btn[aria-pressed="true"]::after {
+  content: "";
+  position: absolute;
+  bottom: 1px;
+  left: calc(50% - 2px);
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
 }
 
 .field {
   width: 100%;
   height: 34px;
   padding: 0 11px;
-  border: 1px solid var(--border-strong);
+  border: 1px solid var(--border-field);
   border-radius: var(--radius);
   background: var(--surface-1);
   outline: none;
@@ -205,6 +227,10 @@ button {
 }
 .field:focus {
   border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+}
+.field[aria-invalid="true"]:not(:focus) {
+  border-color: var(--danger);
 }
 
 .label {
@@ -239,6 +265,38 @@ button {
 }
 .scroll:hover {
   scrollbar-color: var(--surface-3) transparent;
+}
+
+/* Set by fadeOverflow (lib/actions.ts): the content fades out at an edge
+   while there's more past it. */
+.more-above,
+.more-below {
+  --fade-top: 0px;
+  --fade-bottom: 0px;
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    black var(--fade-top),
+    black calc(100% - var(--fade-bottom)),
+    transparent
+  );
+}
+.more-above {
+  --fade-top: 24px;
+}
+.more-below {
+  --fade-bottom: 32px;
+}
+
+/* For screen readers only. */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .spinner {
@@ -280,6 +338,7 @@ button {
   align-items: center;
   gap: 12px;
   width: 100%;
+  min-height: 24px;
   padding: 0;
   border: 0;
   background: none;
@@ -311,6 +370,7 @@ button {
   height: 20px;
   border-radius: 10px;
   background: var(--surface-3);
+  box-shadow: inset 0 0 0 1px var(--border-field);
   transition: background var(--base);
 }
 .switch > span {
@@ -327,6 +387,7 @@ button {
 }
 .switch.on {
   background: var(--accent-strong);
+  box-shadow: inset 0 0 0 1px var(--accent);
 }
 .switch.on > span {
   transform: translateX(14px);

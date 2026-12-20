@@ -9,10 +9,10 @@
   --border-strong: rgb(255 255 255 / 0.14);
   --text: #e9eaee;
   --text-2: #a4a8b2;
-  --text-3: #767a85;
-  --accent: #7b86ff;
-  --accent-strong: #5f6cf5;
-  --accent-tint: rgb(123 134 255 / 0.14);
+  --text-3: #868a94;
+  --accent: #8491ff;
+  --accent-strong: #5a66ef;
+  --accent-tint: rgb(132 145 255 / 0.14);
   --on-accent: #fff;
   --success: #53c98f;
   --tile: #1a1b23;
@@ -34,11 +34,11 @@
     --border-strong: rgb(0 0 0 / 0.14);
     --text: #17181c;
     --text-2: #4f525b;
-    --text-3: #7c7f8a;
-    --accent: #5561ea;
+    --text-3: #666973;
+    --accent: #464dd5;
     --accent-strong: #4f5be4;
-    --accent-tint: rgb(85 97 234 / 0.11);
-    --success: #1d8f58;
+    --accent-tint: rgb(70 77 213 / 0.11);
+    --success: #016b3e;
   }
 }
 
@@ -179,7 +179,7 @@ h1 {
   color: var(--on-accent);
 }
 .btn.primary:hover {
-  background: color-mix(in oklab, var(--accent-strong) 88%, #fff);
+  background: color-mix(in oklab, var(--accent-strong) 90%, #000);
 }
 .win {
   width: 16px;

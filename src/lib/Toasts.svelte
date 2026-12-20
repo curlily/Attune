@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { flip } from "svelte/animate";
-  import { fly, fade } from "svelte/transition";
+  import { fade, fly } from "./motion";
   import { cubicOut } from "svelte/easing";
   import { app } from "./app.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
@@ -13,12 +12,12 @@
   };
 </script>
 
-<!-- The tiny view is too small for messages; its dots show the state. -->
-<div class="toasts" aria-live="polite">
-  {#each app.tiny ? [] : app.toasts as toast (toast.id)}
+<!-- One at a time, the latest, clear of the session's buttons. The tiny view
+     shows it in its own line. -->
+<div class="toasts" aria-live="polite" style:bottom="{app.showSettings ? 10 : app.footerHeight + 10}px">
+  {#each app.tiny ? [] : app.toasts.slice(-1) as toast (toast.id)}
     <div
       class="toast {toast.tone}"
-      animate:flip={{ duration: 200 }}
       in:fly={{ y: 16, duration: 240, easing: cubicOut }}
       out:fade={{ duration: 140 }}
     >
@@ -45,15 +44,14 @@
     position: fixed;
     left: 10px;
     right: 10px;
-    bottom: 10px;
-    display: flex;
-    flex-direction: column;
-    gap: 6px;
+    display: grid;
     pointer-events: none;
     z-index: 10;
   }
 
   .toast {
+    grid-area: 1 / 1;
+    align-self: end;
     display: flex;
     align-items: center;
     gap: 9px;
@@ -74,8 +72,8 @@
     font-size: 12px;
   }
   .toast .icon-btn {
-    width: 22px;
-    height: 22px;
+    width: 24px;
+    height: 24px;
   }
   .success > :global(svg) {
     color: var(--success);

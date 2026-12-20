@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
-  import { slide } from "svelte/transition";
+  import { fadeOverflow } from "./actions";
+  import { slide } from "./motion";
   import { app, type SectionId } from "./app.svelte";
   import { collapse } from "./collapse";
   import Icon from "./Icon.svelte";
@@ -17,6 +18,7 @@
     shown = true,
     grow = false,
     maxHeight,
+    locked,
     children,
   }: {
     id: SectionId;
@@ -26,39 +28,25 @@
     /** Take the room that's left in the column. */
     grow?: boolean;
     maxHeight?: string;
+    /** Why its songs or people can't be changed: shown next to the title. */
+    locked?: string | null;
     children: Snippet;
   } = $props();
 
   let collapsed = $derived(app.collapsed[id]);
-
-  /** Fades an edge while there's more content past it. */
-  function fadeOverflow(node: HTMLElement) {
-    const update = () => {
-      node.classList.toggle("more-above", node.scrollTop > 1);
-      node.classList.toggle("more-below", node.scrollTop + node.clientHeight < node.scrollHeight - 1);
-    };
-    const resized = new ResizeObserver(update);
-    resized.observe(node);
-    const changed = new MutationObserver(update);
-    changed.observe(node, { childList: true, subtree: true });
-    node.addEventListener("scroll", update, { passive: true });
-    update();
-    return {
-      destroy() {
-        resized.disconnect();
-        changed.disconnect();
-        node.removeEventListener("scroll", update);
-      },
-    };
-  }
 </script>
 
 {#if shown}
 <section class:grow={grow && !collapsed} style:max-height={maxHeight} transition:collapse>
-  <button class="head" aria-expanded={!collapsed} onclick={() => app.toggleSection(id)}>
-    <span class="section-title">{title}{count !== undefined ? ` · ${count}` : ""}</span>
-    <span class="chevron" class:collapsed><Icon name="chevron" size={14} /></span>
-  </button>
+  <h2>
+    <button class="head" aria-expanded={!collapsed} onclick={() => app.toggleSection(id)}>
+      <span class="section-title">
+        {title}{count !== undefined ? ` · ${count}` : ""}
+        {#if locked}<span class="locked"><Icon name="lock" size={12} /> {locked}</span>{/if}
+      </span>
+      <span class="chevron" class:collapsed><Icon name="chevron" size={14} /></span>
+    </button>
+  </h2>
   {#if !collapsed}
     <div class="content scroll" use:fadeOverflow transition:slide={{ duration: 180 }}>
       {@render children()}
@@ -82,12 +70,29 @@
     flex: 1 1 0;
   }
 
+  h2 {
+    margin: 0;
+    font-size: inherit;
+  }
+  .head .section-title {
+    display: flex;
+    align-items: center;
+  }
+  .locked {
+    display: inline-flex;
+    align-items: center;
+    gap: 3px;
+    margin-left: 6px;
+    font-weight: 400;
+  }
+
   .head {
     display: flex;
     align-items: center;
     gap: 4px;
     width: 100%;
-    margin: 0 0 4px;
+    min-height: 24px;
+    margin: 0 0 2px;
     padding: 2px 0;
     border: 0;
     background: none;
@@ -112,25 +117,11 @@
   }
 
   .content {
-    --fade-top: 0px;
-    --fade-bottom: 0px;
     min-height: 0;
     flex: 0 1 auto;
   }
-  .content:global(.more-above) {
-    --fade-top: 24px;
-  }
-  .content:global(.more-below) {
-    --fade-bottom: 32px;
-  }
-  .content:global(.more-above),
-  .content:global(.more-below) {
-    mask-image: linear-gradient(
-      to bottom,
-      transparent,
-      black var(--fade-top),
-      black calc(100% - var(--fade-bottom)),
-      transparent
-    );
+  /* Its edges clip: rings go inside. */
+  .content :global(:focus-visible) {
+    outline-offset: -2px;
   }
 </style>
