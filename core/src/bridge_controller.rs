@@ -19,7 +19,7 @@ use chromiumoxide::cdp::{
     },
     js_protocol::runtime::{
         AddBindingParams, EnableParams as RuntimeEnableParams, EvaluateParams, EventBindingCalled,
-        EventConsoleApiCalled, EventExceptionThrown,
+        EventConsoleApiCalled, EventExceptionThrown, StackTrace,
     },
 };
 use chromiumoxide::{
@@ -484,8 +484,12 @@ impl BridgeController {
                         match event {
                             Some(event) => {
                                 let kind = format!("{:?}", event.r#type);
+                                let ours = involves_adapter(event.stack_trace.as_ref());
 
                                 match kind.as_str() {
+                                    "Error" | "Assert" | "Warning" if !ours => {
+                                        debug!(?event, "Music app console");
+                                    }
                                     "Error" | "Assert" => {
                                         error!(?event, "Browser console error");
                                     }
@@ -504,10 +508,14 @@ impl BridgeController {
                     event = exception_events.next(), if exception_open => {
                         match event {
                             Some(event) => {
-                                error!(
-                                    ?event.exception_details,
-                                    "Uncaught JavaScript exception"
-                                );
+                                let details = &event.exception_details;
+                                if details.url.as_deref().is_none_or(str::is_empty)
+                                    || involves_adapter(details.stack_trace.as_ref())
+                                {
+                                    error!(?details, "Uncaught JavaScript exception");
+                                } else {
+                                    debug!(?details, "Uncaught exception in the music app");
+                                }
                             }
                             None => exception_open = false,
                         }
@@ -1180,9 +1188,36 @@ impl Drop for BridgeController {
     }
 }
 
+/// Whether an injected script took part: those have no URL, unlike the
+/// music app's own. The app's errors aren't Attune's to report.
+fn involves_adapter(stack: Option<&StackTrace>) -> bool {
+    stack.is_some_and(|stack| stack.call_frames.iter().any(|frame| frame.url.is_empty()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_injected_scripts_have_no_url() {
+        let stack = |urls: &[&str]| -> StackTrace {
+            let frames: Vec<_> = urls
+                .iter()
+                .map(|url| {
+                    serde_json::json!({
+                        "functionName": "", "scriptId": "1", "url": url,
+                        "lineNumber": 0, "columnNumber": 0,
+                    })
+                })
+                .collect();
+            serde_json::from_value(serde_json::json!({ "callFrames": frames })).unwrap()
+        };
+        let app = "https://desktop.tidal.com/assets/vendor.js";
+        assert!(!involves_adapter(Some(&stack(&[app, app]))));
+        // TIDAL wraps `console`, so its frame is on top of the adapter's.
+        assert!(involves_adapter(Some(&stack(&[app, ""]))));
+        assert!(!involves_adapter(None));
+    }
 
     /// A stand-in debug port that answers every request with an empty
     /// JSON object until it's dropped.

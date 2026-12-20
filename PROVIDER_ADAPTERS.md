@@ -227,6 +227,15 @@ The adapter was injected into the running app and driven directly, not through
   well. It now loads the session once more, then reports an error; the runtime also reloads the
   session when an app stays on another song for 5 s.
 
+- **A queue Attune loaded was lost at the next page load** (found 2026-12-20, TIDAL 2.49):
+  TIDAL saves its queue in IndexedDB (`_TIDAL_<user>playQueue`), the songs' metadata
+  (`mediaItems`) only after actions that add songs, `CLEAR_UPCOMING` or `REMOVE_AT_INDEX`.
+  `RESET` and `APPEND_ELEMENTS` save nothing, and a skip saves the elements alone. At start-up
+  TIDAL drops the whole queue if one song has no metadata: no song, no playback bar. Its native
+  player wasn't told, so a song that was playing went on to its end. `saveQueue` now follows
+  every load with `ADD_NOW_REST_OF_TRACK_LIST` without songs, which changes nothing and saves
+  everything. Verified live: 59 songs, a skip and a reload, and the queue and bar were back.
+
 ### How the adapter handles it now
 
 - **Replacing the queue:** keeps the current song with CLEAR_UPCOMING +

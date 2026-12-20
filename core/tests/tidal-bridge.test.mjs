@@ -84,6 +84,8 @@ function createStore() {
     let playRequested = false;
     const searches = [];
     const isrcRequests = [];
+    // What TIDAL keeps for its next page load.
+    const saved = { elements: [], mediaItems: {} };
     // Tracks the player loaded (a reload restarts a song).
     const loads = [];
 
@@ -203,6 +205,7 @@ function createStore() {
     };
 
     const store = {
+        saved,
         searches,
         isrcRequests,
         loads,
@@ -269,6 +272,8 @@ function createStore() {
                 state.playQueue.currentIndex = payload.currentIndex ?? state.playQueue.currentIndex;
                 const current = payload.elements[state.playQueue.currentIndex];
                 if (current) loadCurrentPaused(String(current.mediaItemId), current.uid);
+            } else if (type === "playQueue/MOVE_NEXT") {
+                state.playQueue.currentIndex += 1;
             } else if (type === "playQueue/CLEAR_UPCOMING") {
                 const queue = state.playQueue;
                 queue.elements = queue.elements.slice(queue.currentIndex, queue.currentIndex + 1);
@@ -385,6 +390,18 @@ function createStore() {
                 } else if (controls.playbackState !== "PLAYING") {
                     controls.playbackState = "PLAYING";
                     controls.latestCurrentTimeSyncTimestamp = Date.now();
+                }
+            }
+
+            // TIDAL's save (read in its bundle, 2.49): the elements after
+            // these, with their metadata only after the ones that add songs.
+            const savesAll = ["ADD_AT_INDEX", "ADD_NOW_REST_OF_TRACK_LIST", "CLEAR_UPCOMING"]
+                .some(name => type === `playQueue/${name}`);
+            if (savesAll || ["MOVE_NEXT", "MOVE_TRACK", "REMOVE_ELEMENT"].some(name => type === `playQueue/${name}`)) {
+                saved.elements = structuredClone(state.playQueue.elements);
+                if (savesAll) {
+                    saved.mediaItems = Object.fromEntries(saved.elements
+                        .map(({ mediaItemId }) => [mediaItemId, state.content.mediaItems[mediaItemId]]));
                 }
             }
 
@@ -523,6 +540,25 @@ test("TIDAL is kept from resuming by itself after the attach reload", async () =
     assert.deepEqual(JSON.parse(storage.items.get("_TIDAL_123playerState")), { ...saved, currentlyPlaying: false });
     assert.equal(JSON.parse(storage.items.get("_TIDAL_456playerState")).currentlyPlaying, false);
     assert.equal(JSON.parse(storage.items.get("unrelated")).currentlyPlaying, true);
+});
+
+test("a queue Attune loaded survives TIDAL's next page load", async () => {
+    const { bridge, store } = await loadAdapter();
+    // Another current song (RESET), then the rest behind it (APPEND_ELEMENTS).
+    await bridge.applySnapshot({
+        queue: [
+            { entryId: "session-repeat", track: repeatedTrack },
+            { entryId: "session-third", track: thirdTrack },
+        ],
+        currentEntryId: "session-repeat",
+        playback: playback(),
+    });
+    // A skip saves only the elements.
+    store.dispatch({ type: "playQueue/MOVE_NEXT" });
+    const ids = store.saved.elements.map(element => element.mediaItemId);
+    assert.deepEqual(ids, ["202", "303"]);
+    // TIDAL drops the whole queue if one song's metadata is missing.
+    assert.deepEqual(ids.filter(id => !store.saved.mediaItems[id]), []);
 });
 
 test("TIDAL skips upcoming tracks it cannot find and reports them", async () => {

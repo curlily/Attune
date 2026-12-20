@@ -1121,6 +1121,20 @@
         if (results.length) {
             dispatch("playQueue/APPEND_ELEMENTS", { elements: results.map(queueElement) });
         }
+        saveQueue();
+    }
+
+    /**
+     * Have TIDAL save the queue together with its songs' metadata, for its
+     * next page load. Read in TIDAL's bundle (2.49) and seen live: `RESET`
+     * and `APPEND_ELEMENTS` save nothing, and a skip saves the elements
+     * without their metadata. After a reload TIDAL then dropped the whole
+     * queue ("no metadata for this song"), showed no playback bar, and its
+     * native player played the old song to its end. Adding no songs changes
+     * nothing, but saves everything.
+     */
+    function saveQueue() {
+        dispatch("playQueue/ADD_NOW_REST_OF_TRACK_LIST", { context: SOURCE_CONTEXT, mediaItemIds: [] });
     }
 
     // Read in TIDAL's reducer (not tested live): while casting (TIDAL
@@ -1187,6 +1201,7 @@
         } else {
             dispatch("playQueue/RESET", { currentIndex: 0, elements: results.map(queueElement) });
         }
+        saveQueue();
     }
 
     function livePositionMs(playback) {
