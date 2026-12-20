@@ -160,3 +160,27 @@ that way. All windows were hidden, as they are in normal use.
 - Test harness only: moving Spotify's page with `history.pushState` left it
   on an address its reload can't serve, and Spotify handed that address to
   the default browser. Spotify's own navigation keeps `index.html`.
+
+## Results (2026-12-20, Cloudflare relay)
+
+The relay's first real session on Cloudflare (`worker/`), over `wss://`: Spotify 1.3.13
+hosting, YouTube Music (signed out) as guest, both hidden and muted. TIDAL was in use and
+not tested; Apple Music has no subscription.
+
+All of 1.3, 1.4, 2.1-2.6 (from both), 4.1-4.3 (from both), 6.1, 6.2, 6.4 and 7.1 ended in
+**ALL OK**. From pressing an app's button until both apps matched took 0.5-1.6 s (the
+harness checks every 150 ms), with at most 0.7 s between them. Rejoining took 0.8 s. A new
+45-song list took YouTube Music about 30 s to look up, as before.
+
+### Bug found and fixed
+
+**"Play now" doubled Spotify's queue** (4.3, 8 of 8 times): Spotify 1.3.13 hides most queued
+songs for a moment after a play, and the adapter queued them again. See "The queue" under
+Spotify in PROVIDER_ADAPTERS.md. Live after: 0 of 10. Not the relay's doing.
+
+### Test setup
+
+A browser window that has never been visible loads no media (`readyState` stays 0, `play()`
+never settles). Started minimized, YouTube Music followed the session in silence until its
+window had been shown once, behind the others. Attune opens it visibly, so users don't meet
+this.

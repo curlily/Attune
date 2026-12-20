@@ -328,6 +328,13 @@ reading its code and recording its events. Not yet run through `SessionRuntime`
   - Playlist items can be removed, reordered and inserted between. A queue item placed behind playlist items becomes a `"context"` item and keeps its uid; marking a playlist item as queued gives it a new uid.
   - Autoplay items can't be edited: Spotify regenerates that list about a second later.
 - Clicking a later item in Spotify's queue drops the queued items before it.
+- **After a play, only three queued songs show at first** (verified live 2026-12-20, 1.3.13):
+  with 18 queued, the state listed 3 as soon as the new song was current (17 ms after `play`
+  answered), the internal queue followed some 30 ms later, and all were back about 290 ms
+  after that, behind whatever had been written meanwhile. The adapter wrote in that gap,
+  took the hidden songs for missing and queued them again, so every song was there twice,
+  and the next edit failed with "Spotify did not show the new queue". It now waits for the
+  queued songs to show in both lists before it writes (`waitForQueued`).
 
 **Loading and play state**
 - `PlayerAPI.play({ uri: track }, origin, { seekTo })` starts at the position, but **drops `initiallyPaused`**. `_contextPlayer.play` with `preparePlayRequest.options.initiallyPaused` and `seekTo` loads the track paused at the position (verified at 45 s). So no correcting afterwards is needed, unlike TIDAL.
@@ -478,7 +485,7 @@ subscription, so no real one has been seen):
 9d. **Resumes run a little ahead** (2026-11-18): after a play Spotify was 0.3–0.9 s ahead of
    the session, most when it resumed itself. It resets at the next pause, under the drift
    tolerance.
-9. **Intermittent** (seen once, 2026-11-14): applying a remote `queue.remove` hung for ~20 s and failed with "Spotify did not show the new queue"; a resync recovered it. Not reproduced in two more tries, including after a pause and resume in Spotify right before.
+9. **Intermittent** (seen once, 2026-11-14; maybe the short queue after a play, see "The queue"): applying a remote `queue.remove` hung for ~20 s and failed with "Spotify did not show the new queue"; a resync recovered it. Not reproduced in two more tries, including after a pause and resume in Spotify right before.
 8. **Debug port:** Attune's config expects Spotify on 9223. `--remote-debugging-port=<port>` needs the `=`; with a space Spotify ignores it without a word.
 9. **Store version:** still unchecked.
 10. **Not done yet:** a song missing on the Spotify side. Sessions with YouTube Music and with TIDAL were run live (`live_pair`).

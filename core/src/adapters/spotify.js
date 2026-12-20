@@ -49,6 +49,8 @@
     // The player state lists at most this many upcoming items; the queue
     // itself can be longer (verified live).
     const STATE_NEXT_ITEMS_CAP = 50;
+    // Longest wait for queued songs to show again after a play.
+    const QUEUE_RETURN_TIMEOUT_MS = 1_500;
     // Settling after attaching (see `settle`).
     const SETTLE_TIMEOUT_MS = 8_000;
     const SETTLE_STABLE_MS = 1_000;
@@ -938,6 +940,32 @@
      * If the current entry is already playing it keeps playing: only the
      * upcoming list is rewritten.
      */
+    /** The uids of the songs queued in Spotify (not its playlist's). */
+    function queuedUids() {
+        return Array.from(internalQueue()?.nextTracks ?? [])
+            .filter(track => track.provider === "queue")
+            .map(track => track.contextTrack?.uid)
+            .filter(Boolean);
+    }
+
+    /**
+     * After a play, wait until Spotify shows the songs that were queued
+     * before it again. Verified live (1.3.13): it first shows three of them,
+     * and the rest about 290 ms later. A write in between took the hidden
+     * ones for missing and queued them again, and then both were there.
+     * The state shortens first, the full queue some 30 ms after it, so both
+     * have to show them.
+     */
+    function waitForQueued(uids) {
+        const showsAll = (shown, wanted) => {
+            const present = new Set(shown);
+            return wanted.every(uid => present.has(uid));
+        };
+        return waitFor(state =>
+            showsAll((state?.nextItems ?? []).map(item => item.uid), uids.slice(0, STATE_NEXT_ITEMS_CAP)) &&
+            showsAll(queuedUids(), uids), QUEUE_RETURN_TIMEOUT_MS);
+    }
+
     async function loadQueue(entries, playback, calledAt = Date.now()) {
         if (!Array.isArray(entries)) throw new TypeError("Queue entries must be an array");
         if (entries.length === 0) {
@@ -964,6 +992,7 @@
         const now = readPlayer();
         const alreadyCurrent = now.current && !queueEndApplies(now) &&
             entryIdFor(now.current.uid) === current.entry.entryId;
+        const queued = alreadyCurrent ? [] : queuedUids();
         if (!alreadyCurrent) {
             const isPlaying = Boolean(playback?.isPlaying);
             const positionMs = Math.max(0, (playback?.positionMs ?? 0) + (isPlaying ? Date.now() - calledAt : 0));
@@ -975,6 +1004,7 @@
         await alignPlayback(playback, calledAt);
 
         const upcoming = await lookups;
+        if (queued.length) await waitForQueued(queued);
         const failures = upcoming.filter(result => result.error);
         const wanted = upcoming
             .filter(result => !result.error)

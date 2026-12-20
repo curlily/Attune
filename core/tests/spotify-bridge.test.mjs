@@ -49,6 +49,10 @@ function createSpotify() {
         // Verified live: a play changes the queue's revision, and the queue
         // shows it only with one of the next updates (40-110 ms later).
         queueLagsAfterPlay: false,
+        // Verified live (1.3.13): after a play only the first three queued
+        // songs show, and the rest come back about 290 ms later, behind
+        // whatever was written meanwhile.
+        shortQueueAfterPlay: false,
         // Verified live: after a queue write the revision changes (here:
         // to another value) while state and queue still show the old items;
         // the new items follow a moment later.
@@ -142,6 +146,14 @@ function createSpotify() {
                 model.positionMs = Number(options.seekTo?.value ?? 0);
                 model.playbackId += 1;
                 if (model.queueLagsAfterPlay) model.revision += 1n;
+                if (model.shortQueueAfterPlay && model.next.length > 3) {
+                    const rest = model.next.splice(3);
+                    model.revision += 1n;
+                    setTimeout(() => spotify.act(() => {
+                        model.next.push(...rest);
+                        model.revision += 1n;
+                    }), 60);
+                }
             }, { staleQueue: model.queueLagsAfterPlay });
             return { error: 0, reasons: "" };
         },
@@ -848,6 +860,23 @@ test("A queue write refused right after a play waits for the new revision, not a
     assert.ok(joinMs < 500, `paused join took ${joinMs} ms`);
     assert.deepEqual(entryIds(bridge.getState()), ["session-a", "session-b", "session-c"]);
     await sleep(1_300);
+    assert.deepEqual(operations(events), []);
+});
+
+test("Songs Spotify hides for a moment after a play aren't queued twice", async () => {
+    const { bridge, spotify, events } = await loadAdapter(spotify => {
+        spotify.model.shortQueueAfterPlay = true;
+    });
+    await loadSession(bridge, ["a", "b", "c", "current", "feat", "hotel"]);
+    await settle();
+
+    // "Play now": the song after the current one starts.
+    await bridge.applyOperation({ type: "queue.remove", entryId: "session-a" });
+    await sleep(150);
+
+    const left = ["session-b", "session-c", "session-current", "session-feat", "session-hotel"];
+    assert.deepEqual(entryIds(bridge.getState()), left);
+    await settle();
     assert.deepEqual(operations(events), []);
 });
 
