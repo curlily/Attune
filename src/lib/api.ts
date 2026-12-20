@@ -205,7 +205,7 @@ interface PlayState {
 // full technical cause chain, which names the error code.
 const FRIENDLY: [string, string][] = [
   ["(InvalidCredentials)", "There's no session with that code. Check the letters and try again."],
-  ["(RateLimited)", "Too many wrong codes. Try again in a minute."],
+  ["(RateLimited)", "Too many tries. Try again in a minute."],
   ["(SessionFull)", "That session is full."],
   ["(ServerBusy)", "The server is busy right now. Try again later."],
   ["(UnsupportedVersion)", "This version of Attune is too old or too new for the server."],

@@ -73,9 +73,16 @@ impl DurableObject for RelayObject {
             .get("CF-Connecting-IP")?
             .and_then(|ip| ip.parse().ok())
             .unwrap_or(IpAddr::from([0, 0, 0, 0]));
+        if !self.relay.borrow_mut().connect(ip, now_ms()) {
+            return Response::error("too many requests", 429);
+        }
+        let open = OpenConnection {
+            relay: self.relay.clone(),
+            ip,
+        };
         let WebSocketPair { client, server } = WebSocketPair::new()?;
         server.accept()?;
-        spawn_local(serve(server, self.relay.clone(), ip));
+        spawn_local(serve(server, open));
         Response::from_websocket(client)
     }
 }
@@ -95,12 +102,25 @@ impl Drop for Socket {
     }
 }
 
+/// Counts towards its address's connections until dropped.
+struct OpenConnection {
+    relay: Rc<RefCell<Relay<Socket>>>,
+    ip: IpAddr,
+}
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        self.relay.borrow_mut().closed(self.ip);
+    }
+}
+
 fn now_ms() -> u64 {
     Date::now().as_millis()
 }
 
 /// One connection, from its first message until it closes.
-async fn serve(socket: WebSocket, relay: Rc<RefCell<Relay<Socket>>>, ip: IpAddr) {
+async fn serve(socket: WebSocket, open: OpenConnection) {
+    let relay = open.relay.clone();
     let Ok(mut events) = socket.events() else {
         return;
     };
@@ -129,36 +149,38 @@ async fn serve(socket: WebSocket, relay: Rc<RefCell<Relay<Socket>>>, ip: IpAddr)
     };
     let seat = relay
         .borrow_mut()
-        .open(&first, Socket(socket.clone()), ip, now_ms());
+        .open(&first, Socket(socket.clone()), open.ip, now_ms());
     let Some(seat) = seat else { return };
 
     while let Some(text) = next_text(&socket, &mut events, max_bytes).await {
-        relay.borrow_mut().message(&seat, &text, now_ms());
+        if !relay.borrow_mut().message(&seat, &text, now_ms()) {
+            break;
+        }
     }
     relay.borrow_mut().disconnected(&seat, now_ms());
+    drop((events, open));
 
     Delay::from(grace + EXPIRY_MARGIN).await;
     relay.borrow_mut().expire(now_ms());
 }
 
-/// The next text message; `None` once the socket is closed.
+/// The next message; `None` once the socket is closed. Nobody sends binary
+/// ones; they come as empty text, which is refused but counts.
 async fn next_text(
     socket: &WebSocket,
     events: &mut EventStream<'_>,
     max_bytes: usize,
 ) -> Option<String> {
-    loop {
-        match events.next().await? {
-            Ok(WebsocketEvent::Message(message)) => {
-                let Some(text) = message.text() else { continue };
-                if text.len() > max_bytes {
-                    let _ = socket.close(Some(TOO_BIG), Some("message too big"));
-                    return None;
-                }
-                return Some(text);
+    match events.next().await? {
+        Ok(WebsocketEvent::Message(message)) => {
+            let text = message.text().unwrap_or_default();
+            if text.len() > max_bytes {
+                let _ = socket.close(Some(TOO_BIG), Some("message too big"));
+                return None;
             }
-            Ok(WebsocketEvent::Close(_)) | Err(_) => return None,
+            Some(text)
         }
+        Ok(WebsocketEvent::Close(_)) | Err(_) => None,
     }
 }
 

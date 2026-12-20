@@ -353,25 +353,40 @@ async fn session_ends_when_the_last_participant_leaves() {
 }
 
 #[tokio::test]
-async fn session_limit_is_enforced() {
-    let config = ServerConfig {
-        max_sessions: 1,
-        ..ServerConfig::default()
-    };
-    let server = Server::start(config).await;
-    let _first = SessionClient::create(server.client("a"), music(&["s1"]))
+async fn a_flood_is_cut_off_and_the_others_play_on() {
+    let server = Server::start(ServerConfig::default()).await;
+    let (a, a_start, _b, _b_start) = pair(&server).await;
+    let mut socket = raw(&server).await;
+    let join = serde_json::json!({
+        "type": "session.join",
+        "protocolVersion": attune_protocol::PROTOCOL_VERSION,
+        "clientId": "flood",
+        "displayName": "Flood",
+        "sessionId": a_start.credentials.code,
+    });
+    socket
+        .send(Message::text(join.to_string()))
         .await
-        .expect("first create");
-    let error = SessionClient::create(server.client("b"), music(&["s1"]))
-        .await
-        .expect_err("second create");
-    assert!(matches!(
-        error,
-        Error::Remote {
-            code: ErrorCode::ServerBusy,
-            ..
+        .expect("join");
+    for _ in 0..400 {
+        // The server may close while we are still sending.
+        if socket.send(Message::text("{}")).await.is_err() {
+            break;
         }
-    ));
+    }
+    let limited = async {
+        while let Some(Ok(message)) = socket.next().await {
+            if let Message::Text(text) = message
+                && let Ok(ServerMessage::Error { code, .. }) = serde_json::from_str(text.as_str())
+                && code == ErrorCode::RateLimited
+            {
+                return true;
+            }
+        }
+        false
+    };
+    assert!(timeout(WAIT, limited).await.expect("the flood is answered"));
+    a.request_snapshot().await.expect("the session goes on");
 }
 
 fn remote_code(error: Error) -> ErrorCode {

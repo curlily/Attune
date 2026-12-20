@@ -14,7 +14,13 @@ use attune_protocol::{
 use tracing::{debug, info, warn};
 use uuid::Uuid;
 
-use crate::{RelayConfig, limiter::JoinLimiter};
+use crate::{
+    RelayConfig,
+    limiter::{AddressLimiter, JoinLimiter, ParticipantLimiter},
+};
+
+/// Beyond this many sessions, free join codes get hard to find.
+const MAX_SESSIONS: usize = JOIN_CODE_ALPHABET.len().pow(JOIN_CODE_LEN as u32) / 2;
 
 /// The write side of one WebSocket. The relay drops it to say the connection
 /// is finished; the socket must then close, once what was sent is out.
@@ -29,6 +35,7 @@ pub struct Seat {
     code: String,
     client_id: String,
     connection_id: u64,
+    ip: IpAddr,
 }
 
 struct Connected<C> {
@@ -44,6 +51,8 @@ struct Session<C> {
     connections: HashMap<String, Connected<C>>,
     /// When each disconnected participant's connection was lost.
     disconnected_since: HashMap<String, u64>,
+    /// What each participant may still send.
+    limiters: HashMap<String, ParticipantLimiter>,
 }
 
 pub struct Relay<C> {
@@ -51,6 +60,7 @@ pub struct Relay<C> {
     /// By join code.
     sessions: HashMap<String, Session<C>>,
     limiter: JoinLimiter,
+    addresses: AddressLimiter,
     last_connection_id: u64,
 }
 
@@ -63,6 +73,13 @@ fn error_message(code: ErrorCode, message: &str) -> ServerMessage {
         code,
         message: message.to_owned(),
     }
+}
+
+fn flooding() -> ServerMessage {
+    error_message(
+        ErrorCode::RateLimited,
+        "too many messages; try again in a minute",
+    )
 }
 
 /// Serialize and send; `false` if the connection should be dropped.
@@ -105,6 +122,7 @@ impl<C: Connection> Relay<C> {
     pub fn new(config: RelayConfig) -> Self {
         Self {
             limiter: JoinLimiter::new(config.join_attempts_per_minute),
+            addresses: AddressLimiter::new(config.max_connections_per_address),
             config,
             sessions: HashMap::new(),
             last_connection_id: 0,
@@ -115,14 +133,26 @@ impl<C: Connection> Relay<C> {
         &self.config
     }
 
+    /// Whether to accept a new connection from `ip`; `false` if it floods the
+    /// relay. Call [`Relay::closed`] once an accepted one ends.
+    pub fn connect(&mut self, ip: IpAddr, now_ms: u64) -> bool {
+        self.addresses.connect(ip, now_ms)
+    }
+
+    pub fn closed(&mut self, ip: IpAddr) {
+        self.addresses.closed(ip);
+    }
+
     /// Handle a connection's first message, which must create, join or ask
     /// about a session. `None`: answered, and the connection is finished.
     pub fn open(&mut self, text: &str, connection: C, ip: IpAddr, now_ms: u64) -> Option<Seat> {
         let (connection, message) = match serde_json::from_str::<ClientMessage>(text) {
-            Ok(ClientMessage::Create(request)) => match self.create(request, connection, now_ms) {
-                Ok(seat) => return Some(seat),
-                Err(refused) => *refused,
-            },
+            Ok(ClientMessage::Create(request)) => {
+                match self.create(request, connection, ip, now_ms) {
+                    Ok(seat) => return Some(seat),
+                    Err(refused) => *refused,
+                }
+            }
             Ok(ClientMessage::Join(request)) => match self.join(request, connection, ip, now_ms) {
                 Ok(seat) => return Some(seat),
                 Err(refused) => *refused,
@@ -147,14 +177,15 @@ impl<C: Connection> Relay<C> {
         &mut self,
         request: CreateSession,
         connection: C,
+        ip: IpAddr,
         now_ms: u64,
     ) -> Result<Seat, Refused<C>> {
-        if self.sessions.len() >= self.config.max_sessions {
-            let busy = error_message(ErrorCode::ServerBusy, "the server is at its session limit");
+        if self.sessions.len() >= MAX_SESSIONS {
+            let busy = error_message(ErrorCode::ServerBusy, "no join codes left");
             return Err(Box::new((connection, busy)));
         }
-        // The session limit is far below the number of codes, so a free
-        // one turns up within a few tries.
+        // At least half the codes are free, so one turns up within a few
+        // tries.
         let code = loop {
             let code = random_code();
             if !self.sessions.contains_key(&code) {
@@ -178,9 +209,10 @@ impl<C: Connection> Relay<C> {
             coordinator,
             connections: HashMap::new(),
             disconnected_since: HashMap::new(),
+            limiters: HashMap::new(),
         };
         info!(session = %session.log_id, %client_id, "Session created");
-        let seat = self.seat(&code, &client_id);
+        let seat = self.seat(&code, &client_id, ip);
         session.connect(&seat, connection);
         session.route(outbound, now_ms);
         self.sessions.insert(code, session);
@@ -212,6 +244,12 @@ impl<C: Connection> Relay<C> {
             return Err(Box::new((connection, invalid)));
         };
 
+        if let Some(limiter) = session.limiters.get(&client_id)
+            && !limiter.may_rejoin(now_ms)
+        {
+            return Err(Box::new((connection, flooding())));
+        }
+
         let code = request.session_id.clone();
         let outbound = match session.coordinator.join(request, new_secret(), now_ms) {
             Ok(outbound) => outbound,
@@ -222,7 +260,7 @@ impl<C: Connection> Relay<C> {
                 return Err(Box::new((connection, error.into_message())));
             }
         };
-        let seat = self.seat(&code, &client_id);
+        let seat = self.seat(&code, &client_id, ip);
         if let Some(session) = self.sessions.get_mut(&code) {
             info!(session = %session.log_id, %client_id, "Participant joined");
             // A rejoin replaces the old connection, which closes it.
@@ -255,40 +293,58 @@ impl<C: Connection> Relay<C> {
         })
     }
 
-    fn seat(&mut self, code: &str, client_id: &str) -> Seat {
+    fn seat(&mut self, code: &str, client_id: &str, ip: IpAddr) -> Seat {
         self.last_connection_id += 1;
         Seat {
             code: code.to_owned(),
             client_id: client_id.to_owned(),
             connection_id: self.last_connection_id,
+            ip,
         }
     }
 
-    /// Handle a later message from a seated connection.
-    pub fn message(&mut self, seat: &Seat, text: &str, now_ms: u64) {
+    /// Handle a later message from a seated connection. `false` once the
+    /// connection is finished, and nothing more should be read from it.
+    pub fn message(&mut self, seat: &Seat, text: &str, now_ms: u64) -> bool {
+        let address_allows = self.addresses.message(seat.ip, text.len(), now_ms);
         let Some(session) = self.sessions.get_mut(&seat.code) else {
-            return;
+            return false;
         };
-        let Some(connected) = session.current(seat) else {
+        if session.current(seat).is_none() {
             debug!(client_id = %seat.client_id, "Ignoring a message from a replaced connection");
-            return;
+            return false;
         };
         let client_id = &seat.client_id;
+        let participant_allows = session
+            .limiters
+            .entry(client_id.clone())
+            .or_insert_with(|| ParticipantLimiter::new(now_ms))
+            .message(text.len(), now_ms);
+        if !(address_allows && participant_allows) {
+            warn!(session = %session.log_id, %client_id, address_allows, "Dropping a connection that floods the relay");
+            session.send_to(client_id, &flooding());
+            let outbound = session.disconnect(client_id, now_ms);
+            session.route(outbound, now_ms);
+            return false;
+        }
         let Ok(message) = serde_json::from_str::<ClientMessage>(text) else {
             // Never log the payload: it can contain listening data.
             debug!(session = %session.log_id, %client_id, "Unparsable message from client");
             let reply = error_message(ErrorCode::InvalidMessage, "unparsable message");
-            send(&connected.connection, &reply);
-            return;
+            session.send_to(client_id, &reply);
+            return true;
         };
         let outbound = session.coordinator.handle(client_id, message, now_ms);
         session.route(outbound, now_ms);
         if !session.coordinator.is_member(client_id) {
             // Left: the `session.left` reply is already sent.
             session.connections.remove(client_id);
+            session.limiters.remove(client_id);
             info!(session = %session.log_id, %client_id, "Participant left");
             self.end_if_empty(&seat.code);
+            return false;
         }
+        true
     }
 
     /// A seated connection closed. Its participant keeps the seat for the
@@ -319,6 +375,7 @@ impl<C: Connection> Relay<C> {
             }
             for client_id in expired {
                 session.disconnected_since.remove(&client_id);
+                session.limiters.remove(&client_id);
                 info!(session = %session.log_id, %client_id, "Reconnect grace period expired");
                 let outbound = session.coordinator.remove(&client_id, now_ms);
                 session.route(outbound, now_ms);
@@ -357,6 +414,12 @@ impl<C: Connection> Session<C> {
         self.connections
             .get(&seat.client_id)
             .filter(|connected| connected.id == seat.connection_id)
+    }
+
+    fn send_to(&self, client_id: &str, message: &ServerMessage) {
+        if let Some(connected) = self.connections.get(client_id) {
+            send(&connected.connection, message);
+        }
     }
 
     /// Let go of a participant's connection and start their grace period.

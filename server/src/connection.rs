@@ -20,6 +20,8 @@ use tokio::{
 /// Messages waiting to be written to one client. Far more than a healthy
 /// client ever has in flight; a full queue means it can't keep up.
 const OUTGOING_CAPACITY: usize = 256;
+/// For the last messages to a client that may not be reading.
+const CLOSING_TIMEOUT: Duration = Duration::from_secs(5);
 const EXPIRY_CHECK_INTERVAL: Duration = Duration::from_millis(250);
 
 fn now_ms() -> u64 {
@@ -77,7 +79,28 @@ impl Hub {
     }
 }
 
-pub(crate) async fn serve(socket: WebSocket, hub: Arc<Hub>, ip: IpAddr) {
+/// Counts towards its address's connections until dropped.
+pub(crate) struct OpenConnection {
+    hub: Arc<Hub>,
+    ip: IpAddr,
+}
+
+impl OpenConnection {
+    /// `None` if the address floods the relay.
+    pub fn new(hub: Arc<Hub>, ip: IpAddr) -> Option<Self> {
+        let accepted = hub.relay().connect(ip, now_ms());
+        accepted.then_some(Self { hub, ip })
+    }
+}
+
+impl Drop for OpenConnection {
+    fn drop(&mut self) {
+        self.hub.relay().closed(self.ip);
+    }
+}
+
+pub(crate) async fn serve(socket: WebSocket, open: OpenConnection) {
+    let hub = &open.hub;
     let (sink, mut stream) = socket.split();
     let first = timeout(hub.config().handshake_timeout, next_text(&mut stream)).await;
     let Ok(Some(first)) = first else { return };
@@ -85,7 +108,7 @@ pub(crate) async fn serve(socket: WebSocket, hub: Arc<Hub>, ip: IpAddr) {
     let (outgoing, queue) = mpsc::channel(OUTGOING_CAPACITY);
     let seat = hub
         .relay()
-        .open(first.as_str(), Outgoing(outgoing), ip, now_ms());
+        .open(first.as_str(), Outgoing(outgoing), open.ip, now_ms());
     // Ends once the relay drops this connection: refused, left, replaced by
     // a rejoin, or too slow.
     let mut writer = tokio::spawn(write(sink, queue));
@@ -97,7 +120,13 @@ pub(crate) async fn serve(socket: WebSocket, hub: Arc<Hub>, ip: IpAddr) {
     loop {
         tokio::select! {
             text = next_text(&mut stream) => match text {
-                Some(text) => hub.relay().message(&seat, text.as_str(), now_ms()),
+                Some(text) => {
+                    if !hub.relay().message(&seat, text.as_str(), now_ms()) {
+                        // Let go of; the writer sends what's left and closes.
+                        let _ = timeout(CLOSING_TIMEOUT, &mut writer).await;
+                        break;
+                    }
+                }
                 None => break,
             },
             _ = &mut writer => break,
@@ -116,13 +145,15 @@ async fn write(mut sink: SplitSink<WebSocket, Message>, mut queue: mpsc::Receive
     let _ = sink.close().await;
 }
 
-/// The next text message; `None` once the socket is closed.
+/// The next message; `None` once the socket is closed. Nobody sends binary
+/// ones; they come as empty text, which is refused but counts.
 async fn next_text(stream: &mut SplitStream<WebSocket>) -> Option<axum::extract::ws::Utf8Bytes> {
     loop {
         match stream.next().await? {
             Ok(Message::Text(text)) => return Some(text),
+            Ok(Message::Binary(_)) => return Some("".into()),
             Ok(Message::Close(_)) | Err(_) => return None,
-            Ok(_) => {} // ping (answered automatically), pong, binary
+            Ok(_) => {} // ping (answered automatically), pong
         }
     }
 }

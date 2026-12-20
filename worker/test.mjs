@@ -152,6 +152,18 @@ test("a lost connection keeps its seat for the grace period only", async () => {
   client.send({ type: "session.leave" });
 });
 
+test("a flood is cut off, and the others stay", async () => {
+  const { client, created } = await create();
+  const flood = await join(created.sessionId, "flood");
+  await flood.next("session.joined");
+  for (let i = 0; i < 400; i++) flood.send("{}");
+  await flood.next("session.error", (m) => m.code === "rateLimited");
+  await within(flood.closed, "close");
+  client.send({ type: "session.snapshot.request", requestId: "r1" });
+  await client.next("session.snapshot");
+  client.send({ type: "session.leave" });
+});
+
 // Last: it uses up this address's join attempts.
 test("guessing codes is limited", async () => {
   const codes = [];

@@ -26,9 +26,14 @@
 //!
 //! Server timestamps (`acceptedAtMs`, snapshot capture times) are on the
 //! server's clock. The actor sends `time.ping` a few times after connecting
-//! and then every ping interval, and publishes a [`ClockEstimate`] from the
+//! and now and then after that, and publishes a [`ClockEstimate`] from the
 //! fastest recent round trip: the slower a reply, the more its timing could
-//! be off.
+//! be off. Computer clocks drift by a few milliseconds a minute at most, so
+//! that is enough, unless this computer's clock is set: see [`WallClock`].
+//!
+//! Lost connections are noticed with WebSocket pings, which the server's host
+//! answers itself. Every message counts towards the relay's daily limit on
+//! Cloudflare; those don't.
 
 use std::{
     collections::{HashMap, VecDeque},
@@ -45,7 +50,7 @@ use tokio::{
 };
 use tokio_tungstenite::{
     Connector, MaybeTlsStream, WebSocketStream,
-    tungstenite::{Message, protocol::WebSocketConfig},
+    tungstenite::{self, Message, protocol::WebSocketConfig},
 };
 use tracing::{debug, info, warn};
 use uuid::Uuid;
@@ -71,11 +76,15 @@ const MAX_PENDING_REQUESTS: usize = 32;
 /// Server messages that arrive before the create/join reply and are replayed.
 const MAX_EARLY_MESSAGES: usize = 16;
 /// Clock probes sent right after connecting, one per `CLOCK_PROBE_SPACING`;
-/// after that, one per ping interval.
+/// after that, one per `CLOCK_PROBE_EVERY`.
 const CLOCK_PROBES_AT_START: u32 = 5;
 const CLOCK_PROBE_SPACING: Duration = Duration::from_secs(1);
+const CLOCK_PROBE_EVERY: Duration = Duration::from_secs(5 * 60);
 /// Round trips kept for the estimate.
-const CLOCK_SAMPLES: usize = 8;
+const CLOCK_SAMPLES: usize = 5;
+/// A correction of this computer's clock by more than this starts the
+/// estimate over.
+const CLOCK_JUMP_MS: i64 = 100;
 /// Replies slower than this say little about the clock and are ignored.
 const MAX_CLOCK_ROUND_TRIP_MS: u64 = 5_000;
 
@@ -140,11 +149,41 @@ impl ClockSamples {
         self.best()
     }
 
+    fn clear(&mut self) {
+        self.samples.clear();
+    }
+
     fn best(&self) -> Option<ClockEstimate> {
         self.samples
             .iter()
             .min_by_key(|sample| sample.round_trip_ms)
             .copied()
+    }
+}
+
+/// Notices when this computer's clock is set or corrected (time sync, the
+/// user), by comparing it with the monotonic clock.
+#[derive(Debug)]
+struct WallClock {
+    /// Wall clock minus monotonic time.
+    base_ms: i64,
+}
+
+impl WallClock {
+    fn new(wall_ms: u64, monotonic_ms: u64) -> Self {
+        Self {
+            base_ms: wall_ms as i64 - monotonic_ms as i64,
+        }
+    }
+
+    /// Whether the clock has changed since the last time this said so.
+    fn jumped(&mut self, wall_ms: u64, monotonic_ms: u64) -> bool {
+        let now = Self::new(wall_ms, monotonic_ms);
+        let jumped = (now.base_ms - self.base_ms).abs() > CLOCK_JUMP_MS;
+        if jumped {
+            *self = now;
+        }
+        jumped
     }
 }
 
@@ -755,7 +794,18 @@ async fn connect(config: &SessionClientConfig) -> Result<Socket> {
         true,
         connector,
     )
-    .await?;
+    .await
+    .map_err(|error| match error {
+        tungstenite::Error::Http(response)
+            if response.status() == tungstenite::http::StatusCode::TOO_MANY_REQUESTS =>
+        {
+            Error::Remote {
+                code: ErrorCode::RateLimited,
+                message: "too many connections; try again in a minute".to_owned(),
+            }
+        }
+        error => error.into(),
+    })?;
     Ok(socket)
 }
 
@@ -885,6 +935,9 @@ impl Actor {
         let mut last_heard = Instant::now();
         let mut probes_sent = 0;
         let mut next_probe = Instant::now();
+        let connected = Instant::now();
+        let monotonic_ms = || connected.elapsed().as_millis() as u64;
+        let mut wall_clock = WallClock::new(now_ms(), monotonic_ms());
 
         loop {
             tokio::select! {
@@ -897,7 +950,7 @@ impl Actor {
                     next_probe += if probes_sent < CLOCK_PROBES_AT_START {
                         CLOCK_PROBE_SPACING
                     } else {
-                        self.config.ping_interval
+                        CLOCK_PROBE_EVERY
                     };
                 },
 
@@ -943,6 +996,12 @@ impl Actor {
                     }
                     if socket.send(Message::Ping(Default::default())).await.is_err() {
                         return Exit::ConnectionLost;
+                    }
+                    if wall_clock.jumped(now_ms(), monotonic_ms()) {
+                        info!("This computer's clock changed; measuring the server's again");
+                        self.clock_samples.clear();
+                        probes_sent = 0;
+                        next_probe = Instant::now();
                     }
                     // Forget requests whose caller already gave up (timeout).
                     self.pending_operations.retain(|_, reply| !reply.is_closed());
@@ -1330,6 +1389,16 @@ mod tests {
             samples.add(sample(260, 80));
         }
         assert_eq!(samples.best(), Some(sample(260, 80)));
+    }
+
+    #[test]
+    fn a_clock_that_was_set_is_noticed_once() {
+        let mut clock = WallClock::new(1_000_000, 0);
+        // Slow drift and rounding aren't a jump.
+        assert!(!clock.jumped(1_030_040, 30_000));
+        assert!(clock.jumped(1_065_000, 60_000), "5 s ahead");
+        assert!(!clock.jumped(1_095_000, 90_000));
+        assert!(clock.jumped(1_124_000, 120_000), "1 s back");
     }
 
     #[test]

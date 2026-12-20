@@ -2,8 +2,6 @@ use std::{str::FromStr, time::Duration};
 
 #[derive(Debug, Clone)]
 pub struct RelayConfig {
-    /// Concurrent sessions; further creates get `serverBusy`.
-    pub max_sessions: usize,
     /// Participants per session, including disconnected ones in their grace period.
     pub max_participants: usize,
     /// How long a disconnected participant keeps its seat.
@@ -15,17 +13,20 @@ pub struct RelayConfig {
     /// Failed join attempts allowed per address per minute (also the burst
     /// size). Join codes are short, so this is what stops guessing.
     pub join_attempts_per_minute: u32,
+    /// Open connections allowed per address. 0 turns the per-address flood
+    /// limits off, for a reverse proxy that gives everyone one address.
+    pub max_connections_per_address: u32,
 }
 
 impl Default for RelayConfig {
     fn default() -> Self {
         Self {
-            max_sessions: 100,
             max_participants: 16,
             reconnect_grace: Duration::from_secs(60),
             handshake_timeout: Duration::from_secs(10),
             max_message_bytes: 1024 * 1024,
             join_attempts_per_minute: 10,
+            max_connections_per_address: 50,
         }
     }
 }
@@ -44,10 +45,6 @@ impl RelayConfig {
         }
 
         let mut config = Self::default();
-        let name = "ATTUNE_MAX_SESSIONS";
-        if let Some(value) = number(name, lookup(name))? {
-            config.max_sessions = value;
-        }
         let name = "ATTUNE_MAX_PARTICIPANTS";
         if let Some(value) = number(name, lookup(name))? {
             config.max_participants = value;
@@ -59,6 +56,10 @@ impl RelayConfig {
         let name = "ATTUNE_JOIN_ATTEMPTS_PER_MINUTE";
         if let Some(value) = number(name, lookup(name))? {
             config.join_attempts_per_minute = value;
+        }
+        let name = "ATTUNE_MAX_CONNECTIONS_PER_ADDRESS";
+        if let Some(value) = number(name, lookup(name))? {
+            config.max_connections_per_address = value;
         }
         Ok(config)
     }

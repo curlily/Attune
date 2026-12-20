@@ -17,13 +17,14 @@ use std::{net::SocketAddr, sync::Arc};
 use axum::{
     Router,
     extract::{ConnectInfo, State, WebSocketUpgrade},
-    response::Response,
+    http::StatusCode,
+    response::{IntoResponse, Response},
     routing::get,
     serve::ListenerExt,
 };
 use tokio::net::TcpListener;
 
-use crate::connection::Hub;
+use crate::connection::{Hub, OpenConnection};
 
 pub use attune_relay::RelayConfig as ServerConfig;
 
@@ -65,8 +66,11 @@ async fn websocket(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
 ) -> Response {
     let max = hub.config().max_message_bytes;
+    let Some(open) = OpenConnection::new(hub, peer.ip()) else {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    };
     upgrade
         .max_message_size(max)
         .max_frame_size(max)
-        .on_upgrade(move |socket| connection::serve(socket, hub, peer.ip()))
+        .on_upgrade(move |socket| connection::serve(socket, open))
 }

@@ -202,16 +202,22 @@ It serves `ws://<host>/ws` (sessions) and `http://<host>/healthz` (returns `ok`)
 | Setting | Default |
 |---|---|
 | `ATTUNE_BIND` or `--bind <addr>` | `127.0.0.1:8787` |
-| `ATTUNE_MAX_SESSIONS` | `100` |
 | `ATTUNE_MAX_PARTICIPANTS` | `16` |
 | `ATTUNE_RECONNECT_GRACE_SECS` | `60` |
 | `ATTUNE_JOIN_ATTEMPTS_PER_MINUTE` | `10` (failed joins per IP address) |
+| `ATTUNE_MAX_CONNECTIONS_PER_ADDRESS` | `50` (`0` turns the flood limits per IP address off) |
 | `RUST_LOG` | `info` |
 
 A session ends when its last participant leaves, its reconnect grace period
 expires, or the server restarts. Logs never contain join codes, rejoin secrets or
 track data. Behind a reverse proxy every client shares the proxy's address and so
-one join-attempt limit; raise `ATTUNE_JOIN_ATTEMPTS_PER_MINUTE` there.
+one join-attempt limit; raise `ATTUNE_JOIN_ATTEMPTS_PER_MINUTE` there, and turn the
+flood limits per address off unless the proxy is on the same computer.
+
+Floods are cut off, far above what people do: a participant may send 300 messages
+at once and 2 a second after that (a 1000-song playlist counts as 9), an address
+3000 and 5 a second, where each connection counts as 20. Past that the connection
+closes with `rateLimited`, and can come back once some of it has refilled.
 
 The desktop app's default relay comes from `ATTUNE_DEFAULT_SERVER_URL` at build
 time: an Actions secret for releases, and for local builds the git-ignored
