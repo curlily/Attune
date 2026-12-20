@@ -17,7 +17,9 @@
     const STORE_EVENT_DEBOUNCE_MS = 180;
     // How long a loaded track may take to start before its position and
     // play state are applied anyway.
-    const TRACK_START_TIMEOUT_MS = 5_000;
+    // Verified live (2026-12-20): TIDAL took up to 4 s to fetch a song, and
+    // sometimes loads it a second time on PLAY.
+    const TRACK_START_TIMEOUT_MS = 10_000;
     const TRACK_START_POLL_MS = 25;
     // Holding a loaded track at the session's state: done once it matched
     // this long; re-applied at most this often; this close counts as a match.
@@ -904,6 +906,14 @@
     // Playback and queue actions
     // ---------------------------------------------------------------------
 
+    // Remote changes being applied. Verified live (2026-12-10): looking up
+    // the songs after the current one took longer than the suppression
+    // window, and the one song loaded so far was published as the user's
+    // queue: the session went from 81 songs to 12.
+    let applying = 0;
+    // TIDAL's state before a song the user started during such a lookup.
+    let takenOverFrom = null;
+
     function setRemoteMutationWindow() {
         suppressLocalChangesUntil = Date.now() + REMOTE_CHANGE_SUPPRESSION_MS;
     }
@@ -971,9 +981,12 @@
 
     function isOwnSeek(playback) {
         if (!ownSeek || Date.now() - ownSeek.at > OWN_SEEK_MEMORY_MS) return false;
-        const expected = ownSeek.positionMs +
-            (playback.isPlaying ? Math.max(0, playback.positionCapturedAtMs - ownSeek.at) : 0);
-        return Math.abs(playback.positionMs - expected) <= TRACK_HOLD_TOLERANCE_MS;
+        // Carried out at once the song has played on since; carried out late
+        // (verified live 2026-12-20: 1.2 s, a song still loading) it is
+        // where the seek aimed.
+        const playedSince = playback.isPlaying ? Math.max(0, playback.positionCapturedAtMs - ownSeek.at) : 0;
+        return playback.positionMs >= ownSeek.positionMs - TRACK_HOLD_TOLERANCE_MS &&
+            playback.positionMs <= ownSeek.positionMs + playedSince + TRACK_HOLD_TOLERANCE_MS;
     }
 
     /** Seek, and wait (at most 1.5 s) until TIDAL reports the new position. */
@@ -1058,8 +1071,12 @@
         // the queue.
         const lookups = resolveEntries(orderedEntries.slice(1), known);
         lookups.catch(() => {}); // awaited below; don't report it twice
+        // Verified live (2026-12-10): after a start that failed ("No active
+        // player"), TIDAL had a list of its own instead of the session's.
+        const lost = state => !isCurrentElement(state, current);
         writeQueue([current]);
-        if (playback) await startLoadedTrack(current.productId, playback, calledAt);
+        if (playback) await startLoadedTrack(current.productId, playback, calledAt, lost);
+        const started = store.getState();
 
         const upcoming = await lookups;
         const failures = upcoming.filter(result => result.error);
@@ -1067,23 +1084,36 @@
         const missing = new Set(await ensureMediaItems(found.map(result => result.productId)));
         const playable = found.filter(result => !missing.has(String(result.productId)));
         const unloadable = found.filter(result => missing.has(String(result.productId)));
-        appendUpcoming(current, playable);
+        if (lost(started)) {
+            // Not the user's doing (the song was still starting): once more.
+            writeQueue([current, ...playable]);
+            if (playback) await startLoadedTrack(current.productId, playback, calledAt, lost);
+            if (lost(store.getState())) throw new Error("TIDAL plays something else instead of the session's song");
+        } else if (lost(store.getState())) {
+            // The user started something during the lookups, or TIDAL's
+            // autoplay did: `remoteChange` reports it.
+            takenOverFrom = started;
+        } else {
+            appendUpcoming(current, playable);
+        }
 
         return {
             unavailableEntryIds: [...failures, ...unloadable].map(failure => failure.entry.entryId),
         };
     }
 
+    function isCurrentElement(state, result) {
+        const queue = state?.playQueue;
+        return String(queue?.elements?.[queue?.currentIndex]?.mediaItemId) === String(result.productId);
+    }
+
     /**
-     * Put `results` behind the current element, if it is still `current`
-     * (the song may have ended during the lookups; the session's own
-     * advance follows then). Verified live: `CLEAR_UPCOMING` and
-     * `APPEND_ELEMENTS` don't reach the player, so the song plays on.
+     * Put `results` behind the current element. Verified live:
+     * `CLEAR_UPCOMING` and `APPEND_ELEMENTS` don't reach the player, so the
+     * song plays on.
      */
     function appendUpcoming(current, results) {
-        const queue = store.getState()?.playQueue;
-        const currentElement = queue?.elements?.[queue?.currentIndex];
-        if (String(currentElement?.mediaItemId) !== String(current.productId)) return;
+        const queue = store.getState().playQueue;
         const upcomingCount = (queue.elements?.length ?? 0) - queue.currentIndex - 1;
         if (upcomingCount === 0 && results.length === 0) return;
         setRemoteMutationWindow();
@@ -1204,8 +1234,10 @@
      *   wins (`isPlaying` then reads false).
      * Local changes aren't reported meanwhile: none of this is the user's
      * doing.
+     *
+     * `lost(state)`: the track is no longer TIDAL's current one; give up.
      */
-    async function startLoadedTrack(productId, playback, calledAt) {
+    async function startLoadedTrack(productId, playback, calledAt, lost = () => false) {
         // `positionMs` is valid at `positionCapturedAtMs` (local clock; the
         // runtime stamps snapshots so). Internal callers pass TIDAL's own
         // playback, whose sync point can be seconds old: anchoring those
@@ -1239,6 +1271,7 @@
         await holdUntil({
             timeoutMs: TRACK_START_TIMEOUT_MS,
             stableMs: wantPlaying ? TRACK_HOLD_STABLE_MS : TRACK_HOLD_PAUSED_STABLE_MS,
+            abandoned: lost,
             matches: state => loaded(state) && playStateHolds(state) && positionHolds(state),
             correct(state) {
                 if (!loaded(state)) return false; // a seek now would be lost
@@ -1291,7 +1324,7 @@
     // and silent, which is exactly while a track loads paused). `correct`
     // returns whether it dispatched anything; only then is the next
     // correction held back by TRACK_HOLD_RETRY_MS.
-    function holdUntil({ timeoutMs, stableMs, matches, correct }) {
+    function holdUntil({ timeoutMs, stableMs, matches, correct, abandoned = () => false }) {
         suppressLocalChangesUntil = Date.now() + timeoutMs + REMOTE_CHANGE_SUPPRESSION_MS;
         const deadline = Date.now() + timeoutMs;
         return new Promise((resolve, reject) => {
@@ -1318,6 +1351,7 @@
                 const now = Date.now();
                 if (now >= deadline) return finish(null, false);
                 const state = store.getState();
+                if (abandoned(state)) return finish(null, false);
                 if (matches(state)) {
                     matchingSince ??= now;
                     if (now - matchingSince >= stableMs) return finish(null, true);
@@ -1751,7 +1785,7 @@
     }
 
     function emitLocalChanges(beforeReduxState, afterReduxState) {
-        if (Date.now() < suppressLocalChangesUntil) return;
+        if (applying > 0 || Date.now() < suppressLocalChangesUntil) return;
         // What the session sees of TIDAL is its queue and playback; the store
         // replaces each when it changes. Most store changes are elsewhere
         // (views, search, the library), and reading both queues for them
@@ -1844,18 +1878,22 @@
             // On every change, before debouncing or suppression, so remote
             // track changes count too.
             noteActiveTrack(nextState);
-            pendingStoreState = nextState;
-            clearTimeout(storeEventTimer);
-            storeEventTimer = setTimeout(() => {
-                const before = previousStoreState;
-                const after = pendingStoreState;
-                previousStoreState = after;
-                pendingStoreState = null;
-                storeEventTimer = null;
-                if (before && after) emitLocalChanges(before, after);
-                if (after) keepShuffleAndRepeatOff(after);
-            }, STORE_EVENT_DEBOUNCE_MS);
+            scheduleEmit(nextState);
         });
+    }
+
+    function scheduleEmit(nextState) {
+        pendingStoreState = nextState;
+        clearTimeout(storeEventTimer);
+        storeEventTimer = setTimeout(() => {
+            const before = previousStoreState;
+            const after = pendingStoreState;
+            previousStoreState = after;
+            pendingStoreState = null;
+            storeEventTimer = null;
+            if (before && after) emitLocalChanges(before, after);
+            if (after) keepShuffleAndRepeatOff(after);
+        }, STORE_EVENT_DEBOUNCE_MS);
     }
 
     // Set while a session runs: TIDAL's own shuffle and repeat stay off.
@@ -1882,7 +1920,7 @@
             reportedAutoplay = autoPlay;
             sendEvent("Autoplay", { enabled: autoPlay });
         }
-        if (Date.now() < suppressLocalChangesUntil) return;
+        if (applying > 0 || Date.now() < suppressLocalChangesUntil) return;
         const queue = reduxState?.playQueue;
         const repeatOn = Number.isInteger(queue?.repeatMode) && queue.repeatMode !== REPEAT_OFF;
         const shuffleOn = Boolean(queue?.shuffleModeEnabled);
@@ -2046,10 +2084,18 @@
     // Methods that change TIDAL on the session's behalf.
     function remoteChange(apply) {
         return async (...args) => {
+            applying += 1;
             try {
                 return await apply(...args);
             } finally {
+                applying -= 1;
                 rebaseLocalChanges();
+                if (takenOverFrom && store) {
+                    previousStoreState = takenOverFrom;
+                    suppressLocalChangesUntil = 0;
+                    scheduleEmit(store.getState());
+                }
+                takenOverFrom = null;
             }
         };
     }

@@ -61,6 +61,8 @@ function createSpotify() {
         // Spotify's code, not seen live: the item is `type: "ad"` with a
         // `spotify:ad:` URI, and plays and skips are refused meanwhile.
         ad: false,
+        // The song just skipped to still shows as the next one too.
+        showsCurrentTwice: false,
         // The next play is refused and an advertisement starts instead.
         adOnNextPlay: false,
     };
@@ -108,7 +110,11 @@ function createSpotify() {
             item: model.ad
                 ? { type: "ad", uri: "spotify:ad:test", uid: "ad-uid", name: "Advertisement", provider: "ad", metadata: { is_advertisement: "true" } }
                 : model.current ? decorated(model.current) : null,
-            nextItems: model.next.slice(0, 50).map(decorated),
+            // With repeat on, Spotify lists what will play: the song itself
+            // again and again, every time with the same uid (seen live).
+            nextItems: (model.repeat === 2
+                ? Array(50).fill(model.current)
+                : [...(model.showsCurrentTwice ? [model.current] : []), ...model.next].slice(0, 50)).map(decorated),
             previousItems: [],
             isPaused: model.current ? model.isPaused : false,
             isBuffering: false,
@@ -575,6 +581,26 @@ test("Advancing skips to the next track; an advance Spotify already made is left
     assert.deepEqual(spotify.calls, []);
 });
 
+test("A song shown as current and next at once isn't an edit", async () => {
+    // Seen live (2026-12-10): about a second after following someone's
+    // Next, Spotify's user "moved" the new song to where it already was.
+    const { bridge, spotify, events } = await loadAdapter();
+    await loadSession(bridge);
+    await settle();
+    events.length = 0;
+    const advance = spotify.advance;
+    spotify.advance = () => {
+        advance();
+        spotify.model.showsCurrentTwice = true;
+        setTimeout(() => spotify.act(model => { model.showsCurrentTwice = false; }), 600);
+    };
+
+    await bridge.applyOperation({ type: "playback.advance", targetEntryId: "session-b", positionMs: 0, isPlaying: true });
+    assert.deepEqual(entryIds(bridge.getState()), ["session-b", "session-c"]);
+    await sleep(1_000);
+    assert.deepEqual(operations(events), []);
+});
+
 test("A song Spotify shows while moving on for someone else's song end is published", async () => {
     // Seen live: Spotify's own "Add to queue" with a long list showed 80
     // of it, and one more each time a song ended. Moving on for another
@@ -745,6 +771,37 @@ test("During a session, repeat is reported and shuffle's order shared, and both 
         ["session-c", "session-b"],
         "the shuffled order stays",
     );
+});
+
+test("Repeat-one's list of the same song isn't shared, a song started with it is", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await loadSession(bridge);
+    await sleep(400);
+    events.length = 0;
+
+    await spotify.act(model => { model.repeat = 2; });
+    await sleep(800);
+    assert.deepEqual(operations(events), [{ type: "playback.setRepeat", mode: "one" }]);
+    assert.equal(spotify.model.repeat, 0);
+    assert.deepEqual(entryIds(bridge.getState()), ["session-a", "session-b", "session-c"]);
+
+    // Seen live (2026-12-10): a song started at that moment was undone.
+    events.length = 0;
+    await spotify.act(model => {
+        model.current = spotify.internalTrack("spotify:track:feat", "context");
+        model.contextHead = model.current;
+        model.next = [spotify.internalTrack("spotify:track:hotel", "context")];
+        model.revision += 1n;
+        model.repeat = 2;
+    });
+    await sleep(800);
+    const [repeat, replace, ...more] = operations(events);
+    assert.deepEqual(repeat, { type: "playback.setRepeat", mode: "one" });
+    assert.equal(replace?.type, "queue.replace");
+    assert.deepEqual(Array.from(replace.entries, item => item.track.title),
+        ["Duet (feat. Guest)", "Hotel California - 2013 Remaster"]);
+    assert.deepEqual(more, []);
 });
 
 test("A queue longer than Spotify's 80 keeps the rest and refills as songs play", async () => {

@@ -184,3 +184,23 @@ A browser window that has never been visible loads no media (`readyState` stays 
 never settles). Started minimized, YouTube Music followed the session in silence until its
 window had been shown once, behind the others. Attune opens it visibly, so users don't meet
 this.
+
+## Results (2026-12-20, Spotify and TIDAL, after bug reports)
+
+Three logs from a v0.1.15 session (Spotify hosting, TIDAL as guest, 2026-12-10) showed the bugs
+below; each has a test that failed before its fix. Then live over the Cloudflare relay, Spotify
+1.3.13 and TIDAL 2.49: Next, Previous, pause, play and seek from both, a 38-song playlist that
+stayed whole, eight "play now" at once from each, and repeat presses. All ended in **ALL OK**.
+
+| Seen in the logs | Cause |
+|---|---|
+| The session's queue shrank from 81 songs to 12 | TIDAL shared its half-loaded queue |
+| TIDAL played other songs for minutes, shown in sync | A failed start left it with its own list |
+| Songs restarted after a Next; "changed the queue" | Spotify sent a move that changed nothing |
+| A song started with repeat on was undone | Spotify's repeated list was taken for the queue |
+| "Out of sync" until Resync was pressed | A failed change wasn't retried; now it resyncs by itself |
+
+Also found live: a seek of Attune's own, carried out late by TIDAL, was shared as the user's.
+
+A song TIDAL has to fetch first still starts 2-5 s after the others and then joins them in
+step. The first play after attaching took 14 s.

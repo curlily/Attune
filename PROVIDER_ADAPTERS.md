@@ -213,6 +213,20 @@ The adapter was injected into the running app and driven directly, not through
 - Covers: `mediaItem.album.cover` is a UUID; the image is `https://resources.tidal.com/images/<uuid with / for ->/320x320.jpg`. Assumed from the API format, and it showed correctly in the app.
 - An inactive subscription plays only 30-second previews, which limits testing positions past 30 s.
 
+- **Loading a song takes TIDAL up to 4 s** (traced 2026-12-20): `prefilled` stays true until it
+  has the song, and PLAY sometimes loads it a second time. The hold gave up after 5 s and left
+  the song behind until the drift check caught up; it now waits 10 s. A seek made meanwhile can
+  land over a second late, where it aimed; that was published as the user's and sent everyone
+  back.
+- **Nothing is reported while a remote change is applied** (from logs, 2026-12-10). Only a
+  300 ms window kept the half-loaded queue private: lookups took longer, and the one song
+  loaded so far replaced the session's 81. A song the user starts during the lookups is
+  compared and shared once they are done.
+- **TIDAL can end up with a list of its own** (from logs, 2026-12-10): after a start that failed
+  with "No active player" it had none of the session's songs, and the adapter said all was
+  well. It now loads the session once more, then reports an error; the runtime also reloads the
+  session when an app stays on another song for 5 s.
+
 ### How the adapter handles it now
 
 - **Replacing the queue:** keeps the current song with CLEAR_UPCOMING +
@@ -328,6 +342,17 @@ reading its code and recording its events. Not yet run through `SessionRuntime`
   - Playlist items can be removed, reordered and inserted between. A queue item placed behind playlist items becomes a `"context"` item and keeps its uid; marking a playlist item as queued gives it a new uid.
   - Autoplay items can't be edited: Spotify regenerates that list about a second later.
 - Clicking a later item in Spotify's queue drops the queued items before it.
+- **With repeat on, the upcoming list is what will play, not the queue** (from a listener's log,
+  2026-12-10): repeat one lists the current song 50 times, repeat all the same songs over and
+  over, always with the same uids. The adapter published that list; the server refused the
+  repeated entries, and the resync undid a song started at the same moment. It now counts each
+  uid once, switches repeat off first and compares afterwards.
+- **A move of the new song to where it already was** (from logs, 2026-12-10): about a second
+  after following someone's Next, the adapter sent `queue.move` of the current song to 0, and
+  TIDAL restarted the song for it. The diff gives exactly that when a list has the current song
+  twice and then once, so Spotify probably still lists it as next for a moment; a live trace of
+  six Nexts (1.3.13) didn't show it. Each uid counts once now, and a move that changes nothing
+  is a no-op for clients and the relay.
 - **After a play, only three queued songs show at first** (verified live 2026-12-20, 1.3.13):
   with 18 queued, the state listed 3 as soon as the new song was current (17 ms after `play`
   answered), the internal queue followed some 30 ms later, and all were back about 290 ms

@@ -1032,6 +1032,116 @@ test("TIDAL starts the current song before looking up the rest of a new queue", 
     assert.deepEqual(entryIds(bridge.getState()), ["session-current", "session-third"]);
 });
 
+// A store whose search for "Third Track" waits until `release()`.
+function storeWithHeldSearch() {
+    const store = createStore();
+    let release;
+    const held = new Promise(resolve => { release = resolve; });
+    const dispatch = store.dispatch;
+    store.dispatch = action => {
+        if (action?.type === "search/SEARCH_FOR" && action.payload.query.startsWith("Third Track")) {
+            held.then(() => dispatch(action));
+            return undefined;
+        }
+        return dispatch(action);
+    };
+    return { store, release: () => release() };
+}
+const sessionOfTwo = () => ({
+    queue: [
+        { entryId: "session-current", track: repeatedTrack },
+        { entryId: "session-third", track: thirdTrack },
+    ],
+    currentEntryId: "session-current",
+    playback: playback(),
+});
+
+test("A half-loaded queue in TIDAL isn't shared while the rest is looked up", async () => {
+    // Seen live (2026-12-10): the lookups outlasted the suppression, and
+    // the one song loaded so far replaced everyone's 81.
+    const { store, release } = storeWithHeldSearch();
+    const { bridge, events } = await loadAdapter({ store });
+    const loading = bridge.applySnapshot(sessionOfTwo());
+    // TIDAL's store keeps changing while a song loads, which puts the
+    // comparison off until the suppression is over.
+    for (let i = 0; i < 14; i += 1) {
+        store.dispatch({ type: "test/SET_PLAYBACK", payload: { volume: i } });
+        await sleep(100);
+    }
+    await sleep(STORE_EVENT_SETTLE_MS);
+    assert.deepEqual(entryIds(bridge.getState()), ["session-current"], "still looking up");
+    release();
+    await loading;
+    await sleep(STORE_EVENT_SETTLE_MS);
+    assert.deepEqual(operations(events), []);
+    assert.deepEqual(entryIds(bridge.getState()), ["session-current", "session-third"]);
+});
+
+test("A song the user starts in TIDAL while the rest is looked up is shared", async () => {
+    const { store, release } = storeWithHeldSearch();
+    const { bridge, events } = await loadAdapter({ store });
+    const loading = bridge.applySnapshot(sessionOfTwo());
+    await sleep(1_300);
+    store.dispatch({ type: "test/SET_QUEUE", payload: { elements: [{ uid: "mine", mediaItemId: "303" }] } });
+    release();
+    await loading;
+    await sleep(STORE_EVENT_SETTLE_MS * 2);
+    const [replace] = operations(events);
+    assert.equal(replace?.data.type, "queue.replace");
+    assert.deepEqual(Array.from(replace.data.entries, item => item.track.title), ["Third Track"]);
+});
+
+test("TIDAL's own radio taking over while a song loads gives way to the session", async () => {
+    // Seen live (2026-12-10): after a failed start TIDAL had none of the
+    // session's songs, and Attune showed it in sync for minutes.
+    const store = createStore();
+    const dispatch = store.dispatch;
+    let tookOver = false;
+    store.dispatch = action => {
+        const result = dispatch(action);
+        if (action?.type === "playQueue/RESET" && !tookOver) {
+            tookOver = true;
+            setTimeout(() => dispatch({
+                type: "playQueue/RESET",
+                payload: { currentIndex: 0, elements: [{ uid: "mix-1", mediaItemId: "101" }, { uid: "mix-2", mediaItemId: "303" }] },
+            }), 20);
+        }
+        return result;
+    };
+    const { bridge, events } = await loadAdapter({ store });
+    await bridge.applySnapshot(sessionOfTwo());
+    await sleep(STORE_EVENT_SETTLE_MS);
+    assert.deepEqual(entryIds(bridge.getState()), ["session-current", "session-third"]);
+    assert.deepEqual(operations(events), []);
+});
+
+test("Attune's own seek that TIDAL carries out late isn't shared as the user's", async () => {
+    // Seen live (2026-12-20): a song took 4 s to load, the seek landed
+    // after that, and everyone was sent back to where it aimed.
+    const store = createStore();
+    const dispatch = store.dispatch;
+    store.dispatch = action => {
+        if (action?.type !== "playbackControls/SEEK") return dispatch(action);
+        setTimeout(() => dispatch(action), 2_200);
+        return undefined;
+    };
+    const { bridge, events } = await loadAdapter({ store });
+    const set = payload => dispatch({ type: "test/SET_PLAYBACK", payload });
+    set({ latestCurrentTime: 12, latestCurrentTimeSyncTimestamp: Date.now() });
+    await sleep(STORE_EVENT_SETTLE_MS * 2);
+    events.length = 0;
+    const { currentEntryId } = bridge.getState();
+    await bridge.applyOperation({ type: "playback.seek", entryId: currentEntryId, positionMs: 60_000 });
+    await sleep(1_500);
+    assert.ok(bridge.getState().playback.positionMs >= 60_000, "the seek landed");
+    assert.deepEqual(operations(events), []);
+
+    // Positive control: the user seeks.
+    set({ latestCurrentTime: 90, latestCurrentTimeSyncTimestamp: Date.now() });
+    await sleep(STORE_EVENT_SETTLE_MS);
+    assert.deepEqual(operations(events).map(event => event.data.type), ["playback.seek"]);
+});
+
 test("TIDAL starts a replace's new song where the replace says (protocol 2)", async () => {
     const { bridge, store } = await loadAdapter();
     await bridge.applySnapshot({

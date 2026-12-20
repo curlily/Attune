@@ -437,8 +437,23 @@
         // off at 50 items. Take what follows from the full queue, which
         // arrives separately and slightly later.
         const nextItems = state?.nextItems ?? [];
+        // Spotify lists an item twice while it changes (the song just
+        // skipped to is also still the next one) and with repeat on (the
+        // same songs again, with the same uids; verified live 2026-12-10).
+        // Each counts once; `emitLocalChanges` waits for the real list.
+        const seen = new Set(current ? [current.uid] : []);
+        let repeats = false;
+        const isNew = uid => {
+            if (!uid) return true;
+            if (seen.has(uid)) {
+                repeats = true;
+                return false;
+            }
+            seen.add(uid);
+            return true;
+        };
         const upcoming = nextItems
-            .filter(next => isSessionItem(next.uri, next.provider))
+            .filter(next => isSessionItem(next.uri, next.provider) && isNew(next.uid))
             .map((next, index) => ({
                 uid: next.uid || `next:${next.uri}:${index}`,
                 uri: next.uri,
@@ -451,7 +466,7 @@
             if (lastUid && lastIndex >= 0) {
                 for (const track of tracks.slice(lastIndex + 1)) {
                     const contextTrack = track.contextTrack ?? {};
-                    if (!isSessionItem(contextTrack.uri, track.provider)) continue;
+                    if (!isSessionItem(contextTrack.uri, track.provider) || !isNew(contextTrack.uid)) continue;
                     upcoming.push({
                         uid: contextTrack.uid,
                         uri: contextTrack.uri,
@@ -464,6 +479,7 @@
         return {
             current,
             upcoming,
+            repeats,
             isPaused: !current || Boolean(state?.isPaused),
             isBuffering: Boolean(state?.isBuffering),
             positionMs: current ? Math.max(0, Math.round(state?.positionAsOfTimestamp ?? 0)) : 0,
@@ -1473,6 +1489,8 @@
             rebase();
             return;
         }
+        // With repeat on, Spotify's list isn't its queue: compare after.
+        if (switchRepeatOff()) return;
 
         let view;
         try {
@@ -1507,9 +1525,11 @@
             }
         }
 
-        // Freshly queued items get their metadata a moment later.
-        const undecorated = [view.current, ...view.upcoming].some(item => item && !item.track.title);
-        if (undecorated && Date.now() - (bufferingSince ??= Date.now()) < BUFFERING_WAIT_MS) {
+        // Freshly queued items get their metadata a moment later, and an
+        // item listed twice settles as quickly.
+        const unsettled = view.repeats ||
+            [view.current, ...view.upcoming].some(item => item && !item.track.title);
+        if (unsettled && Date.now() - (bufferingSince ??= Date.now()) < BUFFERING_WAIT_MS) {
             scheduleEmit();
             return;
         }
@@ -1647,11 +1667,39 @@
             .finally(() => { neutralizing = false; });
     }
 
+    let switchingRepeatOff = false;
+
     /**
-     * The user pressed repeat or shuffle in Spotify during a session.
+     * The user pressed repeat in Spotify during a session. Repeat belongs
+     * to the session: report the press (the runtime turns the session's
+     * repeat on or off) and switch Spotify's off again. Returns whether
+     * that is under way.
      *
-     * Repeat belongs to the session: report the press (the runtime turns
-     * the session's repeat on or off) and switch Spotify's off again.
+     * Not as a remote change: what else the user did at that moment (seen
+     * live 2026-12-10: started a song) is compared and shared afterwards.
+     */
+    function switchRepeatOff() {
+        if (!keepNeutral) return false;
+        if (switchingRepeatOff) return true;
+        const repeat = player.getState()?.repeat;
+        if (!Number.isInteger(repeat) || repeat === REPEAT_OFF) return false;
+        switchingRepeatOff = true;
+        sendOperation({ type: "playback.setRepeat", mode: "one" });
+        Promise.resolve()
+            .then(() => player.setRepeat(REPEAT_OFF))
+            .then(() => waitFor(state => state?.repeat === REPEAT_OFF))
+            .then(() => {
+                switchingRepeatOff = false;
+                scheduleEmit();
+            }, error => {
+                switchingRepeatOff = false;
+                console.warn("[Attune] Could not switch Spotify's repeat off", error);
+            });
+        return true;
+    }
+
+    /**
+     * The user pressed shuffle in Spotify during a session.
      *
      * Shuffle reorders Spotify's upcoming list, and that new order is
      * shared like any other queue change. Then the mode goes off again, so
@@ -1662,11 +1710,6 @@
     function keepShuffleAndRepeatOff() {
         if (!keepNeutral || neutralizing || applying > 0 || !player) return;
         const state = player.getState();
-        if (Number.isInteger(state?.repeat) && state.repeat !== REPEAT_OFF) {
-            sendOperation({ type: "playback.setRepeat", mode: "one" });
-            neutralize(() => player.setRepeat(REPEAT_OFF));
-            return;
-        }
         if (state?.shuffle && !shuffleTimer) {
             const pressedAt = Date.now();
             shuffleTimer = setTimeout(() => {

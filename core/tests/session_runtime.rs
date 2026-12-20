@@ -6,7 +6,7 @@ use std::{
     collections::HashSet,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -73,7 +73,8 @@ fn music(ids: &[&str]) -> SessionMusicState {
 struct FakeProvider {
     state: Mutex<SessionMusicState>,
     missing_titles: Mutex<HashSet<String>>,
-    fail_next: AtomicBool,
+    /// This many calls from now on fail.
+    fail_next: AtomicUsize,
     events: broadcast::Sender<BridgeEvent>,
     loads: Mutex<usize>,
     /// Operation types applied from the session, in order.
@@ -111,7 +112,7 @@ impl FakeProvider {
         Arc::new(Self {
             state: Mutex::new(music(ids)),
             missing_titles: Mutex::default(),
-            fail_next: AtomicBool::new(false),
+            fail_next: AtomicUsize::new(0),
             events: broadcast::channel(64).0,
             loads: Mutex::new(0),
             applied: Mutex::default(),
@@ -274,7 +275,12 @@ impl FakeProvider {
     }
 
     fn take_failure(&self, method: &'static str) -> Result<()> {
-        if self.fail_next.swap(false, Ordering::SeqCst) {
+        let failing = self
+            .fail_next
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            });
+        if failing.is_ok() {
             return Err(Error::BridgeCallFailed {
                 method,
                 message: "injected failure".to_owned(),
@@ -816,9 +822,24 @@ async fn an_interruption_does_not_rejoin_someone_who_stepped_out() {
 }
 
 #[tokio::test]
+async fn a_change_the_provider_fails_to_apply_resyncs_it() {
+    // Seen live (2026-12-10): one failed change left both listeners out of
+    // sync until they pressed Resync, which worked the first time.
+    let s = session(&[]).await;
+    s.b_provider.fail_next.store(1, Ordering::SeqCst);
+
+    s.a_provider.local(Op::QueueRemove {
+        entry_id: "s3".to_owned(),
+    });
+    eventually("B has the change", || s.b_provider.ids() == ["s1", "s2"]).await;
+    sync_is(&s.b, SyncState::Synced).await;
+}
+
+#[tokio::test]
 async fn provider_failure_stops_following_until_resync() {
     let s = session(&[]).await;
-    s.b_provider.fail_next.store(true, Ordering::SeqCst);
+    // The change, and the resync after it.
+    s.b_provider.fail_next.store(2, Ordering::SeqCst);
 
     s.a_provider
         .local(Op::PlaybackSetPlaying { is_playing: false });
@@ -1490,6 +1511,35 @@ async fn a_listener_that_falls_behind_shows_it_and_catches_up_once_it_plays_on()
     // Catching up is B's own business: nothing was published.
     assert_eq!(s.server.sequence(&session_id), sequence);
     assert!(s.a_provider.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_provider_left_on_another_song_gets_the_sessions_back() {
+    // Seen live (2026-12-10): TIDAL played songs of its own for minutes,
+    // shown in sync.
+    let s = session(&[]).await;
+    *s.b_provider.state.lock().unwrap() = music(&["o1", "o2"]);
+    let limit = Duration::from_secs(15);
+    eventually_within(limit, "B has the session's songs", || {
+        s.b_provider.ids() == ["s1", "s2", "s3"]
+    })
+    .await;
+    assert_eq!(s.b.status().sync, SyncState::Synced);
+    assert!(s.a_provider.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn moving_a_song_to_where_it_is_reaches_nobody() {
+    let s = session(&[]).await;
+    let code = s.a.credentials().code.clone();
+    let sequence = s.server.sequence(&code);
+    s.a_provider.emit(Op::QueueMove {
+        entry_id: "s1".to_owned(),
+        to_index: 0,
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.server.sequence(&code), sequence);
+    assert!(s.b_provider.applied.lock().unwrap().is_empty());
 }
 
 #[tokio::test]

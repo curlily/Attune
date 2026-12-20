@@ -119,6 +119,10 @@ const DRIFT_TOLERANCE_MS: u64 = 2_000;
 /// Readings in a row that must be off before it shows: a moment of
 /// buffering, or a provider still settling after a seek, isn't worth it.
 const DRIFT_READINGS: u32 = 3;
+/// Readings in a row with another song here before the session is loaded
+/// again. More than above: a song the user just started is reported within
+/// a few seconds.
+const WRONG_SONG_READINGS: u32 = 5;
 /// After a pause, a provider further than this from the session's paused
 /// position is moved there.
 const PAUSE_ALIGN_TOLERANCE_MS: u64 = 250;
@@ -527,6 +531,8 @@ struct Drift {
     /// Readings in a row with the session's song paused here while the
     /// session plays.
     stopped_readings: u32,
+    /// Readings in a row with another song here than the session's.
+    wrong_song_readings: u32,
 }
 
 struct Worker<B> {
@@ -552,6 +558,9 @@ struct Worker<B> {
     /// When this client last moved the session on past a song it couldn't
     /// play (`end_overdue_song`).
     overdue_attempt: Option<Instant>,
+    /// The session's song the provider was last reloaded for because it was
+    /// on another (`resync_if_elsewhere`).
+    reloaded_for: Option<String>,
     /// Whether to return to SteppedOut after a reconnect.
     stepped_out_before_reconnect: bool,
     unavailable: HashSet<String>,
@@ -660,6 +669,7 @@ impl<B: ProviderBridge> Worker<B> {
             waiting_for: None,
             overdue_since: None,
             overdue_attempt: None,
+            reloaded_for: None,
             stepped_out_before_reconnect: false,
             unavailable: HashSet::new(),
             deferred: HashSet::new(),
@@ -912,10 +922,12 @@ impl<B: ProviderBridge> Worker<B> {
             return;
         };
         if local.current_entry_id != self.mirror.current_entry_id {
-            // Something else differs; the provider's events report that.
+            // The provider's events usually report that.
             self.drift.stopped_readings = 0;
-            return self.set_drift(None).await;
+            self.set_drift(None).await;
+            return self.resync_if_elsewhere().await;
         }
+        self.drift.wrong_song_readings = 0;
         if !local.playback.is_playing {
             self.drift.stopped_readings += 1;
             self.set_drift(None).await;
@@ -1954,6 +1966,10 @@ impl<B: ProviderBridge> Worker<B> {
                 operation,
                 SessionOperation::PlaybackSetPlaying { is_playing: false }
             );
+            // A move that changes nothing (older servers and clients pass
+            // them on) isn't worth reloading a provider's queue for.
+            let unchanged = matches!(operation, SessionOperation::QueueMove { .. })
+                && state::is_noop(&self.mirror, &operation, at);
             match state::apply(&self.mirror, &operation, at) {
                 Ok(next) => self.mirror = next,
                 Err(error) => {
@@ -1966,7 +1982,7 @@ impl<B: ProviderBridge> Worker<B> {
             }
             self.applied = sequence;
             debug!(sequence, remote, operation = %operation_summary(&operation), "Session change");
-            if remote {
+            if remote && !unchanged {
                 self.follow(&operation, at).await;
             }
         }
@@ -2026,6 +2042,24 @@ impl<B: ProviderBridge> Worker<B> {
         if let Err(error) = started.await {
             debug!(%error, "Could not start the music app again");
         }
+    }
+
+    /// The provider stays on another song and reported nothing. Seen live
+    /// (2026-12-10): after a start that failed, TIDAL played songs of its
+    /// own for minutes, shown in sync, until someone's Next failed.
+    async fn resync_if_elsewhere(&mut self) {
+        self.drift.wrong_song_readings += 1;
+        if self.drift.wrong_song_readings < WRONG_SONG_READINGS {
+            return;
+        }
+        self.drift.wrong_song_readings = 0;
+        // Once per song: if loading it again didn't help, more won't.
+        if self.reloaded_for == self.mirror.current_entry_id {
+            return;
+        }
+        self.reloaded_for = self.mirror.current_entry_id.clone();
+        info!(session_id = %self.session_id, "The music app is on another song; loading the session again");
+        self.resync().await;
     }
 
     /// After a pause: put the provider where the session paused.
@@ -2156,11 +2190,10 @@ impl<B: ProviderBridge> Worker<B> {
                 self.wait_for_next_song(current).await;
             }
             Err(error) => {
-                warn!(%error, "Applying a remote change failed");
-                self.notify(Notice::Desynchronized {
-                    message: error.to_string(),
-                });
-                self.set_sync(SyncState::Error).await;
+                // Loading the whole state doesn't depend on what the
+                // provider has now; if that fails too, it says so.
+                warn!(%error, "Applying a remote change failed; resyncing");
+                self.resync().await;
             }
         }
     }

@@ -705,14 +705,13 @@ fn noop_detection() {
     };
     assert!(!is_noop(&s, &replace_other, NOW));
 
-    assert!(!is_noop(
-        &s,
-        &Op::QueueMove {
-            entry_id: id("a"),
-            to_index: 0
-        },
-        NOW
-    ));
+    let move_to = |entry_id: &str, to_index| Op::QueueMove {
+        entry_id: id(entry_id),
+        to_index,
+    };
+    assert!(is_noop(&s, &move_to("a", 0), NOW), "already there");
+    assert!(!is_noop(&s, &move_to("b", 0), NOW));
+    assert!(!is_noop(&s, &move_to("b", 2), NOW), "out of range");
 }
 
 // ---------------------------------------------------------------------------

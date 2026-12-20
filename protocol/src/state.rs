@@ -470,9 +470,13 @@ pub fn is_noop(state: &SessionMusicState, operation: &SessionOperation, now_ms: 
             })
         }
         SessionOperation::PlaybackSetRepeat { mode } => state.repeat == *mode,
-        SessionOperation::QueueInsert { .. }
-        | SessionOperation::QueueRemove { .. }
-        | SessionOperation::QueueMove { .. } => false,
+        // To where it already is. Accepted as a change, it restarted the
+        // current song on TIDAL (seen live, 2026-12-10).
+        SessionOperation::QueueMove { entry_id, to_index } => state
+            .queue
+            .get(*to_index)
+            .is_some_and(|entry| entry.entry_id == *entry_id),
+        SessionOperation::QueueInsert { .. } | SessionOperation::QueueRemove { .. } => false,
     }
 }
 
