@@ -275,12 +275,9 @@ impl FakeProvider {
     }
 
     fn take_failure(&self, method: &'static str) -> Result<()> {
-        let failing = self
-            .fail_next
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
-                left.checked_sub(1)
-            });
-        if failing.is_ok() {
+        // One runtime calls a provider, one call at a time.
+        if self.fail_next.load(Ordering::SeqCst) > 0 {
+            self.fail_next.fetch_sub(1, Ordering::SeqCst);
             return Err(Error::BridgeCallFailed {
                 method,
                 message: "injected failure".to_owned(),
