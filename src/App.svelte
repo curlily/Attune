@@ -12,6 +12,7 @@
   import Toasts from "./lib/Toasts.svelte";
   import UpdateOffer from "./lib/UpdateOffer.svelte";
   import { updates } from "./lib/updates.svelte";
+  import { prepareHandoff } from "./lib/handoff";
   import FirstRun from "./screens/FirstRun.svelte";
   import Connect from "./screens/Connect.svelte";
   import Lobby from "./screens/Lobby.svelte";
@@ -55,6 +56,23 @@
     void app.applyLimits(inSession);
     const small = untrack(() => app.height) < MIN_HEIGHT || window.innerWidth < MIN_WIDTH;
     if (!inSession && small) void app.leaveTiny();
+  });
+
+  // Into the tiny view and out of it, the cover goes along.
+  let shell = $state<HTMLElement>();
+  let mini = $state<HTMLElement>();
+  let wasTiny: boolean | undefined;
+  $effect.pre(() => {
+    const tiny = app.tiny;
+    if (tiny === wasTiny) return;
+    const leaving = untrack(() => (wasTiny ? mini : shell));
+    wasTiny = tiny;
+    if (!leaving) return;
+    const arrive = prepareHandoff(leaving, app.sizeBefore);
+    void tick().then(() => {
+      const view = tiny ? mini : shell;
+      if (view) arrive(view);
+    });
   });
 
   /** On a page opened from another one: Settings, or switching music app. */
@@ -169,9 +187,9 @@
 
 <div class="window" bind:this={windowElement}>
 {#if app.tiny}
-  <Mini />
+  <div class="view" bind:this={mini} out:fade={{ duration: 90 }}><Mini /></div>
 {:else}
-  <div class="shell" in:fade={{ duration: 200 }}>
+  <div class="view shell" bind:this={shell} out:fade={{ duration: 90 }}>
     <!-- No window frame: the header is where the window is dragged. -->
     <header data-tauri-drag-region>
       <button class="cat" title="Attune" onclick={() => boop++}>
@@ -338,10 +356,25 @@
     cursor: nwse-resize;
   }
 
+  /* The full window or the tiny view; both while one gives way. */
+  .view {
+    position: absolute;
+    top: 0;
+    left: 0;
+    width: 100%;
+    height: 100%;
+  }
   .shell {
     display: grid;
     grid-template-rows: auto 1fr;
-    height: 100%;
+  }
+  /* The cover on its way from the tiny view (lib/handoff.ts) passes over
+     the top bar and out of the columns that would cut it off. */
+  .shell:global(.landing) main {
+    z-index: 4;
+  }
+  .shell:global(.landing) :global(:is(.jam, .np)) {
+    overflow: visible;
   }
 
   /* The top bar: the cat, the session's code, then the window's own

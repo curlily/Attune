@@ -2,6 +2,7 @@
   import { fade, roll } from "../lib/motion";
   import { app } from "../lib/app.svelte";
   import { currentCover, livePosition } from "../lib/current.svelte";
+  import Cover from "../lib/Cover.svelte";
   import Icon from "../lib/Icon.svelte";
   import Marquee from "../lib/Marquee.svelte";
   import { ownBadge, participantBadge, showsOwnBadge } from "../lib/status";
@@ -26,15 +27,10 @@
 
 {#if status}
   <h1 class="sr-only">Session</h1>
-  <div class="mini" in:fade={{ duration: 200 }} data-tauri-drag-region>
-    <div class="art" data-tauri-drag-region>
-      {#if cover.url}
-        {#key cover.url}
-          <img src={cover.url} alt="" draggable="false" transition:fade={{ duration: 300 }} />
-        {/key}
-      {:else}
-        <Icon name="music" size={20} />
-      {/if}
+  <div class="mini" data-tauri-drag-region>
+    <div class="art" data-view-cover data-tauri-drag-region>
+      <!-- The full view's image, so it's loaded when the cover comes over. -->
+      <Cover url={cover.url} iconSize={20} animate size={460} />
       {#if current && !status.playback.isPlaying}
         <span class="paused-mark" transition:fade={{ duration: 120 }}><Icon name="pause" size={24} label="Paused" /></span>
       {/if}
@@ -117,7 +113,7 @@
     background: var(--surface-2);
     color: var(--text-3);
   }
-  .art img {
+  .art :global(img) {
     position: absolute;
     inset: 0;
     width: 100%;

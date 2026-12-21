@@ -76,7 +76,7 @@
 </script>
 
 <section class="now">
-  <div class="art" class:paused={current && !status.playback.isPlaying} bind:this={art}>
+  <div class="art" data-view-cover class:paused={current && !status.playback.isPlaying} bind:this={art}>
     <Cover url={cover.url} iconSize={28} animate size={460} hold={() => landing} />
     {#if current && !status.playback.isPlaying}
       <span class="paused-mark" transition:fade={{ duration: 160 }}><Icon name="pause" size={24} label="Paused" /></span>

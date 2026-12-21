@@ -88,6 +88,7 @@ Short, and always with a cause: something moves because it was pressed, arrived,
 - **Labels change in place** (`Swap`): the old rolls out, the new rolls in, and the width eases, so a button is never replaced by another one.
 - **Messages and rows open their own room** (`fold`), with the text showing once there's space for it. Nothing pushes its neighbours in one step.
 - **A song change:** the next cover flies from its queue row to the big cover, the old one staying until it lands. Without a row in view, the covers crossfade.
+- **Into the tiny view and back,** the cover travels between its two places while everything else fades, even as the window is still being dragged (`handoff.ts`).
 - **Lists:** rows glide to new places (`flip` with `ListPlace`, which ignores the whole list having moved). A dragged row lifts, follows the pointer exactly, and settles when let go.
 - **Paused**, the cover steps back a little. The progress bar glides only when someone seeks; otherwise it moves a pixel at a time.
 - **The cat:** two copies of the boop animation alternate so that clicking during a boop restarts it.

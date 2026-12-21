@@ -119,6 +119,8 @@ class App {
   choosingProvider = $state(false);
   /** The window's height; a short one shows the session as the tiny view. */
   height = $state(window.innerHeight);
+  /** The window's size before its last resize. */
+  sizeBefore: [number, number] = [window.innerWidth, window.innerHeight];
   pinned = $state(false);
   /** "auto" takes the connected music app's colour. */
   theme = $state<ThemeChoice>(savedTheme());
@@ -186,7 +188,12 @@ class App {
     this.height = window.innerHeight;
     this.mode = systemMode();
     watchSystemMode((mode) => (this.mode = mode));
-    window.addEventListener("resize", () => (this.height = window.innerHeight));
+    let size: [number, number] = [window.innerWidth, window.innerHeight];
+    window.addEventListener("resize", () => {
+      this.sizeBefore = size;
+      size = [window.innerWidth, window.innerHeight];
+      this.height = window.innerHeight;
+    });
     await Promise.all([
       events.onStatus((status) => this.#onStatus(status)),
       events.onNotice((notice) => this.#onNotice(notice)),
