@@ -21,6 +21,10 @@ tracing.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+# Reads which browser is the default one.
+windows-registry = "0.6"
+
 [dev-dependencies]
 # Only the examples log.
 tracing-subscriber.workspace = true

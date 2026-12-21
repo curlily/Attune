@@ -57,6 +57,8 @@ pub struct BrowserPage {
     pub start_url: String,
     /// Browser profile used only for this provider.
     pub profile_dir: PathBuf,
+    /// The browser it opens in, to show ("Edge").
+    pub browser_name: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

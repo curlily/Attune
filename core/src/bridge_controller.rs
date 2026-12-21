@@ -114,6 +114,15 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 /// Failed checks in a row before the client counts as gone. The port stays
 /// open through the page's own reloads, so one miss is already unusual.
 const WATCH_MISSES: u32 = 2;
+/// How long a browser that runs without the provider's page gets to bring it
+/// back (e.g. mid-reload) before the page is opened again.
+const PAGE_RETURN_TIMEOUT: Duration = Duration::from_secs(3);
+/// While waiting for the page: the browser counts as closed once its debug
+/// port has stopped answering for this long,
+const PORT_GONE_AFTER: Duration = Duration::from_secs(2);
+/// or once it has had no window at all for this long. Longer, because the
+/// port can open before the first window does.
+const NO_WINDOW_AFTER: Duration = Duration::from_secs(8);
 
 impl BridgeController {
     pub async fn initialise(mut config: ProviderConfig) -> Result<Self> {
@@ -133,6 +142,16 @@ impl BridgeController {
             // moment (e.g. mid-reload). It comes back by itself; restarting
             // here killed the user's client for nothing (seen live).
             info!(provider = %config.display_name, "Debug port open; waiting for the page");
+            // A browser can also outlive the page's window (background mode,
+            // another window of the profile), and then it doesn't come back.
+            // Launching again opens the page in the running browser.
+            if let Some(browser) = &config.browser
+                && wait_for_page(&config, PAGE_RETURN_TIMEOUT, true)
+                    .await
+                    .is_err()
+            {
+                launch_browser_page(&config.executable_path, browser, config.debugging_port)?;
+            }
         } else if let Some(browser) = &config.browser {
             // A page in the user's browser: open a window of our own and
             // never close the browser, which holds their other windows.
@@ -151,13 +170,7 @@ impl BridgeController {
         }
 
         // Wait for CDP to be ready
-        let waited = wait_for_cdp(
-            config.debugging_port,
-            &config.page_url,
-            Duration::from_secs(30),
-        )
-        .await;
-        match waited {
+        match wait_for_page(&config, Duration::from_secs(30), false).await {
             // A window of this profile that is already open without the
             // debug port swallows the launch: the new window joins it.
             Err(Error::Timeout { .. }) if config.browser.is_some() => {
@@ -180,22 +193,66 @@ impl BridgeController {
         };
 
         controller.connect_cdp().await?;
-        match controller.install_bridge(FIRST_READY_TIMEOUT).await {
+
+        // Closing the browser window while Attune attaches would otherwise
+        // be waited out in full.
+        let port = controller.config.debugging_port;
+        let window = controller.window_target();
+        let attached = match window.clone() {
+            Some(window) => tokio::select! {
+                attached = controller.attach() => attached,
+                () = client_gone(WATCH_INTERVAL, port, Some(window)) => {
+                    Err(controller.closed_error())
+                }
+            },
+            None => controller.attach().await,
+        };
+        if let Err(error) = attached {
+            // Closing it also fails the calls in flight, in various ways.
+            if window.is_some() && !client_present(port, window.as_deref()).await {
+                return Err(controller.closed_error());
+            }
+            return Err(error);
+        }
+
+        controller.watch_task = Some(tokio::spawn(watch_client(
+            WATCH_INTERVAL,
+            port,
+            window,
+            controller.config.display_name.clone(),
+            controller.closed.clone(),
+            controller.event_tx.clone(),
+        )));
+        Ok(controller)
+    }
+
+    fn closed_error(&self) -> Error {
+        Error::ProviderClosed {
+            name: self.config.display_name.clone(),
+        }
+    }
+
+    /// The attached page's target, for a provider in a browser: the browser
+    /// can keep running without that window. A desktop app is its process.
+    fn window_target(&self) -> Option<String> {
+        self.config.browser.as_ref()?;
+        let page = self.page.as_ref()?;
+        Some(page.target_id().inner().clone())
+    }
+
+    /// Install the bridge in the connected page and let the app settle.
+    async fn attach(&mut self) -> Result<()> {
+        match self.install_bridge(FIRST_READY_TIMEOUT).await {
             Ok(()) => {}
             // A reload can still hang (it did, before worker auto-attach was
             // turned off); dropping the connection lets the page finish, so
             // attach once more from scratch.
             Err(Error::Timeout { .. }) => {
                 warn!("The bridge didn't start; reconnecting and trying once more");
-                controller.disconnect_cdp();
-                wait_for_cdp(
-                    controller.config.debugging_port,
-                    &controller.config.page_url,
-                    Duration::from_secs(30),
-                )
-                .await?;
-                controller.connect_cdp().await?;
-                controller.install_bridge(READY_TIMEOUT).await?;
+                self.disconnect_cdp();
+                wait_for_page(&self.config, Duration::from_secs(30), true).await?;
+                self.connect_cdp().await?;
+                self.install_bridge(READY_TIMEOUT).await?;
             }
             Err(error) => return Err(error),
         }
@@ -203,18 +260,10 @@ impl BridgeController {
         // Attaching reloaded the app: let it finish restoring itself, then
         // pause, so nothing starts from an auto-resume. Not fatal: the
         // runtime settles again before relying on the state.
-        if let Err(error) = controller.settle().await {
+        if let Err(error) = self.settle().await {
             warn!(%error, "Settling the music client after attaching failed");
         }
-
-        controller.watch_task = Some(tokio::spawn(watch_client(
-            WATCH_INTERVAL,
-            controller.config.debugging_port,
-            controller.config.display_name.clone(),
-            controller.closed.clone(),
-            controller.event_tx.clone(),
-        )));
-        Ok(controller)
+        Ok(())
     }
 
     /// Whether the music client is gone (see [`BridgeEvent::Closed`]).
@@ -881,21 +930,47 @@ fn parse_bridge_value<T: DeserializeOwned>(method: &'static str, value: Value) -
     })
 }
 
-async fn wait_for_cdp(debugging_port: u16, page_url: &str, timeout: Duration) -> Result<()> {
-    let deadline = tokio::time::Instant::now() + timeout;
+/// Wait for the provider's page to show up on the debug port. A browser that
+/// is closed meanwhile ends the wait: `was_open` says it already ran, else
+/// it's first given the time to start.
+async fn wait_for_page(config: &ProviderConfig, timeout: Duration, was_open: bool) -> Result<()> {
+    let deadline = Instant::now() + timeout;
+    let mut was_open = was_open;
+    let mut closed_since: Option<Instant> = None;
 
     info!("Waiting for CDP...");
 
     loop {
-        if music_client_running(debugging_port, page_url).await? {
+        let targets = cdp_targets(config.debugging_port).await?;
+        if targets
+            .as_ref()
+            .is_some_and(|targets| has_page(targets, &config.page_url))
+        {
             return Ok(());
         }
-        if tokio::time::Instant::now() >= deadline {
+        if config.browser.is_some() {
+            was_open |= targets.is_some();
+            let gone_after = match &targets {
+                None if was_open => Some(PORT_GONE_AFTER),
+                Some(targets) if !has_page(targets, "") => Some(NO_WINDOW_AFTER),
+                _ => None,
+            };
+            if let Some(gone_after) = gone_after {
+                if closed_since.get_or_insert_with(Instant::now).elapsed() >= gone_after {
+                    return Err(Error::ProviderClosed {
+                        name: config.display_name.clone(),
+                    });
+                }
+            } else {
+                closed_since = None;
+            }
+        }
+        if Instant::now() >= deadline {
             return Err(Error::Timeout {
                 context: "find the provider page on the CDP port",
             });
         }
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -1049,59 +1124,90 @@ fn debug_port_client() -> Option<reqwest::Client> {
         .ok()
 }
 
-/// Watch the connected client's debug port. Once it stops answering (the
-/// client was closed, or reopened normally, which starts it without the
-/// port), mark the controller closed and send [`BridgeEvent::Closed`].
+/// Whether the client is still there: its debug port answers and, for a
+/// `window` in a browser, that window is still open. The window is known by
+/// its target, not its address: signing in can take it to another site.
+async fn client_present(debugging_port: u16, window: Option<&str>) -> bool {
+    let Some(window) = window else {
+        return debug_port_open(debugging_port).await;
+    };
+    matches!(
+        cdp_targets(debugging_port).await,
+        Ok(Some(targets)) if targets.iter().any(|target| target["id"] == window)
+    )
+}
+
+/// Returns once the client is gone (see [`client_present`]).
+async fn client_gone(interval: Duration, debugging_port: u16, window: Option<String>) {
+    let mut misses = 0;
+    while misses < WATCH_MISSES {
+        sleep(interval).await;
+        if client_present(debugging_port, window.as_deref()).await {
+            misses = 0;
+        } else {
+            misses += 1;
+        }
+    }
+}
+
+/// Watch the connected client. Once it's gone (closed, or reopened normally,
+/// which starts it without the debug port), mark the controller closed and
+/// send [`BridgeEvent::Closed`].
 async fn watch_client(
     interval: Duration,
     debugging_port: u16,
+    window: Option<String>,
     name: String,
     closed: Arc<AtomicBool>,
     events: broadcast::Sender<BridgeEvent>,
 ) {
-    let mut misses = 0;
-    loop {
-        sleep(interval).await;
-        if debug_port_open(debugging_port).await {
-            misses = 0;
-            continue;
-        }
-        misses += 1;
-        if misses >= WATCH_MISSES {
-            break;
-        }
-    }
+    client_gone(interval, debugging_port, window).await;
     warn!(provider = %name, "The music client is gone");
     closed.store(true, Ordering::Relaxed);
     let _ = events.send(BridgeEvent::Closed);
 }
 
 pub(crate) async fn music_client_running(debugging_port: u16, page_url: &str) -> Result<bool> {
-    let url = format!("http://127.0.0.1:{debugging_port}/json/list");
+    Ok(cdp_targets(debugging_port)
+        .await?
+        .is_some_and(|targets| has_page(&targets, page_url)))
+}
 
-    let Some(client) = debug_port_client() else {
-        return Ok(false);
-    };
-    let response = match client.get(&url).send().await {
-        Ok(response) => response,
-        Err(_) => return Ok(false),
-    };
-
-    if !response.status().is_success() {
-        return Ok(false);
-    }
-
-    let targets: Vec<serde_json::Value> = response.json().await.map_err(|source| Error::Http {
-        context: "read the CDP target list",
-        source,
-    })?;
-
-    Ok(targets.iter().any(|target| {
+/// Whether one of the targets is a page whose address contains `page_url`.
+fn has_page(targets: &[Value], page_url: &str) -> bool {
+    targets.iter().any(|target| {
         target["type"] == "page"
             && target["url"]
                 .as_str()
                 .is_some_and(|url| url.contains(page_url))
-    }))
+    })
+}
+
+/// What the debug port lists (pages, workers, ...), or `None` when nothing
+/// answers there.
+async fn cdp_targets(debugging_port: u16) -> Result<Option<Vec<Value>>> {
+    let url = format!("http://127.0.0.1:{debugging_port}/json/list");
+
+    let Some(client) = debug_port_client() else {
+        return Ok(None);
+    };
+    let response = match client.get(&url).send().await {
+        Ok(response) => response,
+        Err(_) => return Ok(None),
+    };
+
+    if !response.status().is_success() {
+        return Ok(None);
+    }
+
+    response
+        .json()
+        .await
+        .map(Some)
+        .map_err(|source| Error::Http {
+            context: "read the CDP target list",
+            source,
+        })
 }
 
 async fn kill_music_client(sys: &mut System, path: &Path) -> Result<()> {
@@ -1204,9 +1310,11 @@ mod tests {
         assert!(!involves_adapter(None));
     }
 
-    /// A stand-in debug port that answers every request with an empty
-    /// JSON object until it's dropped.
-    async fn fake_debug_port() -> (u16, tokio::task::JoinHandle<()>) {
+    /// A stand-in debug port that answers every request with `body` (which
+    /// can change) until it's dropped.
+    async fn fake_debug_port(
+        body: Arc<std::sync::Mutex<String>>,
+    ) -> (u16, tokio::task::JoinHandle<()>) {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -1217,9 +1325,12 @@ mod tests {
                 };
                 let mut request = [0u8; 1024];
                 let _ = socket.read(&mut request).await;
-                let _ = socket
-                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{}")
-                    .await;
+                let body = body.lock().unwrap().clone();
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
             }
         });
         (port, server)
@@ -1227,12 +1338,13 @@ mod tests {
 
     #[tokio::test]
     async fn a_closed_client_is_noticed_once_its_port_stops_answering() {
-        let (port, server) = fake_debug_port().await;
+        let (port, server) = fake_debug_port(targets(json!({}))).await;
         let closed = Arc::new(AtomicBool::new(false));
         let (events, mut received) = broadcast::channel(4);
         let watcher = tokio::spawn(watch_client(
             Duration::from_millis(50),
             port,
+            None,
             "Test".to_owned(),
             closed.clone(),
             events,
@@ -1251,6 +1363,64 @@ mod tests {
             .unwrap();
         assert!(closed.load(Ordering::Relaxed));
         assert!(matches!(received.try_recv(), Ok(BridgeEvent::Closed)));
+    }
+
+    fn targets(list: Value) -> Arc<std::sync::Mutex<String>> {
+        Arc::new(std::sync::Mutex::new(list.to_string()))
+    }
+
+    fn browser_config(port: u16) -> ProviderConfig {
+        let mut config = crate::providers::apple_music().unwrap();
+        config.debugging_port = port;
+        config
+    }
+
+    #[tokio::test]
+    async fn a_closed_window_is_noticed_while_its_browser_keeps_running() {
+        let list = targets(json!([
+            { "id": "music", "type": "page", "url": "https://music.apple.com/us/new" },
+        ]));
+        let (port, _server) = fake_debug_port(list.clone()).await;
+        let gone = tokio::spawn(client_gone(
+            Duration::from_millis(50),
+            port,
+            Some("music".to_owned()),
+        ));
+
+        // Signing in on another site: still the same window.
+        *list.lock().unwrap() =
+            json!([{ "id": "music", "type": "page", "url": "https://example.com/" }]).to_string();
+        sleep(Duration::from_millis(300)).await;
+        assert!(!gone.is_finished());
+
+        *list.lock().unwrap() =
+            json!([{ "id": "other", "type": "page", "url": "about:blank" }]).to_string();
+        tokio::time::timeout(Duration::from_secs(5), gone)
+            .await
+            .expect("the closed window is noticed")
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn waiting_for_the_page_ends_when_the_browser_closes() {
+        let (port, server) = fake_debug_port(targets(json!([
+            { "id": "other", "type": "page", "url": "about:blank" },
+        ])))
+        .await;
+        let config = browser_config(port);
+        let waiting =
+            tokio::spawn(
+                async move { wait_for_page(&config, Duration::from_secs(30), false).await },
+            );
+        sleep(Duration::from_millis(300)).await;
+        assert!(!waiting.is_finished());
+
+        server.abort();
+        let result = tokio::time::timeout(Duration::from_secs(10), waiting)
+            .await
+            .expect("it doesn't wait out the timeout")
+            .unwrap();
+        assert!(matches!(result, Err(Error::ProviderClosed { .. })));
     }
 
     fn failed_envelope(code: Value, details: Value) -> Value {

@@ -34,7 +34,8 @@ once so it can connect.
 
 YouTube Music has no desktop app, so Attune opens it in a window of an installed
 browser (Microsoft Edge, Google Chrome or Brave) with a browser profile of its
-own. Your normal browser windows and profile aren't touched.
+own. It uses your default browser if it's one of these. Your normal browser
+windows and profile aren't touched.
 
 Choose **Open** next to YouTube Music and sign in to your Google account in the
 window that opens; the sign-in is remembered. It also plays signed out.

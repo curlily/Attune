@@ -16,6 +16,8 @@ export interface ProviderAvailability {
   unsupported: string | null;
   /** A website Attune opens in a browser window of its own. */
   inBrowser: boolean;
+  /** The browser that window opens in ("Edge"). */
+  browser: string | null;
 }
 
 export interface ProviderOverview {

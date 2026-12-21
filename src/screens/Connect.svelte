@@ -37,7 +37,7 @@
     if (provider.inBrowser) {
       if (!provider.installed)
         return { state: "No browser", note: "Needs Microsoft Edge, Google Chrome or Brave." };
-      return { state: "Not open", action: "Open" };
+      return { state: `Opens in ${provider.browser}`, action: "Open" };
     }
     if (provider.running)
       return {

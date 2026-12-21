@@ -57,22 +57,18 @@ pub fn tidal() -> Result<ProviderConfig> {
 /// YouTube Music has no desktop app: it runs as a page in an installed
 /// Chromium browser, in a profile of its own.
 pub fn youtube_music() -> Result<ProviderConfig> {
-    let profile_dir = match std::env::var_os(YOUTUBE_MUSIC_PROFILE_ENV) {
-        Some(dir) => PathBuf::from(dir),
-        None => env_dir("LOCALAPPDATA")?
-            .join("Attune")
-            .join("YouTubeMusicProfile"),
-    };
+    let (browser, executable_path) = chromium_browser();
     Ok(ProviderConfig {
         id: ProviderId::YoutubeMusic,
         display_name: "YouTube Music".to_owned(),
-        executable_path: chromium_browser(),
+        executable_path,
         page_url: "music.youtube.com".to_owned(),
         debugging_port: YOUTUBE_MUSIC_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/youtube_music.js")),
         browser: Some(BrowserPage {
             start_url: "https://music.youtube.com".to_owned(),
-            profile_dir,
+            profile_dir: profile_dir(YOUTUBE_MUSIC_PROFILE_ENV, "YouTubeMusicProfile", browser)?,
+            browser_name: browser.name.to_owned(),
         }),
     })
 }
@@ -81,57 +77,149 @@ pub fn youtube_music() -> Result<ProviderConfig> {
 /// a profile of its own. Its Windows app (Microsoft Store) is native WinUI
 /// with the player inside its own process, so there is nothing to attach to.
 pub fn apple_music() -> Result<ProviderConfig> {
-    let profile_dir = match std::env::var_os(APPLE_MUSIC_PROFILE_ENV) {
-        Some(dir) => PathBuf::from(dir),
-        None => env_dir("LOCALAPPDATA")?
-            .join("Attune")
-            .join("AppleMusicProfile"),
-    };
+    let (browser, executable_path) = chromium_browser();
     Ok(ProviderConfig {
         id: ProviderId::AppleMusic,
         display_name: "Apple Music".to_owned(),
-        executable_path: chromium_browser(),
+        executable_path,
         page_url: "music.apple.com".to_owned(),
         debugging_port: APPLE_MUSIC_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/apple_music.js")),
         browser: Some(BrowserPage {
             start_url: "https://music.apple.com".to_owned(),
-            profile_dir,
+            profile_dir: profile_dir(APPLE_MUSIC_PROFILE_ENV, "AppleMusicProfile", browser)?,
+            browser_name: browser.name.to_owned(),
         }),
     })
 }
 
-/// The first installed Chromium browser, or where Edge would be (Windows
-/// ships it) so "not installed" still names something.
-fn chromium_browser() -> PathBuf {
-    let candidates = browser_candidates();
-    candidates
-        .iter()
-        .find(|path| path.is_file())
-        .or(candidates.first())
-        .cloned()
-        .unwrap_or_else(|| PathBuf::from("msedge.exe"))
+/// A browser Attune can use: Chromium-based, for the debug port and `--app`.
+struct ChromiumBrowser {
+    name: &'static str,
+    /// Where it installs, under Program Files or the user's local app data.
+    install_path: [&'static str; 4],
+    /// How Windows names it as the default browser; a per-user install adds
+    /// a suffix (`ChromeHTML.ABC…`).
+    prog_id: &'static str,
+    /// Ends the profile folder's name. Each browser has a profile of its
+    /// own, since one can't rely on reading another's. Edge's has no suffix:
+    /// it was the usual choice before there was more than one folder.
+    profile_suffix: &'static str,
 }
 
-fn browser_candidates() -> Vec<PathBuf> {
-    const BROWSERS: [&[&str]; 3] = [
-        &["Microsoft", "Edge", "Application", "msedge.exe"],
-        &["Google", "Chrome", "Application", "chrome.exe"],
-        &["BraveSoftware", "Brave-Browser", "Application", "brave.exe"],
-    ];
-    let roots: Vec<PathBuf> = ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
+/// In order of preference when the default browser isn't one of them. Edge
+/// first: Windows ships it.
+const BROWSERS: [ChromiumBrowser; 3] = [
+    ChromiumBrowser {
+        name: "Edge",
+        install_path: ["Microsoft", "Edge", "Application", "msedge.exe"],
+        prog_id: "MSEdgeHTM",
+        profile_suffix: "",
+    },
+    ChromiumBrowser {
+        name: "Chrome",
+        install_path: ["Google", "Chrome", "Application", "chrome.exe"],
+        prog_id: "ChromeHTML",
+        profile_suffix: "-Chrome",
+    },
+    ChromiumBrowser {
+        name: "Brave",
+        install_path: ["BraveSoftware", "Brave-Browser", "Application", "brave.exe"],
+        prog_id: "BraveHTML",
+        profile_suffix: "-Brave",
+    },
+];
+
+/// The browser to open a provider's page in and its executable: the user's
+/// default one if Attune can use it, else the first installed. With none
+/// installed, where Edge would be, so "not installed" still names something.
+fn chromium_browser() -> (&'static ChromiumBrowser, PathBuf) {
+    let default = default_browser_prog_id();
+    preferred_order(default.as_deref())
+        .into_iter()
+        .find_map(|browser| Some((browser, installed_path(browser)?)))
+        .unwrap_or_else(|| (&BROWSERS[0], PathBuf::from("msedge.exe")))
+}
+
+/// [`BROWSERS`] with the default browser, if it's one of them, first.
+fn preferred_order(default_prog_id: Option<&str>) -> Vec<&'static ChromiumBrowser> {
+    let mut order: Vec<_> = BROWSERS.iter().collect();
+    // Stable: the others keep their order.
+    order.sort_by_key(|browser| {
+        !default_prog_id.is_some_and(|prog_id| prog_id.starts_with(browser.prog_id))
+    });
+    order
+}
+
+fn installed_path(browser: &ChromiumBrowser) -> Option<PathBuf> {
+    ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
         .into_iter()
         .filter_map(std::env::var_os)
-        .map(PathBuf::from)
-        .collect();
-    BROWSERS
-        .iter()
-        .flat_map(|parts| {
-            roots.iter().map(|root| {
-                parts
-                    .iter()
-                    .fold(root.clone(), |path, part| path.join(part))
-            })
+        .map(|root| {
+            let mut path = PathBuf::from(root);
+            path.extend(browser.install_path);
+            path
         })
-        .collect()
+        .find(|path| path.is_file())
+}
+
+/// What Windows opens https links with.
+#[cfg(windows)]
+fn default_browser_prog_id() -> Option<String> {
+    windows_registry::CURRENT_USER
+        .open(r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice")
+        .and_then(|key| key.get_string("ProgId"))
+        .ok()
+}
+
+#[cfg(not(windows))]
+fn default_browser_prog_id() -> Option<String> {
+    None
+}
+
+/// The profile folder for a provider's page: the one `var` names, else
+/// `name` in Attune's folder, one per browser.
+fn profile_dir(var: &'static str, name: &str, browser: &ChromiumBrowser) -> Result<PathBuf> {
+    match std::env::var_os(var) {
+        Some(dir) => Ok(PathBuf::from(dir)),
+        None => Ok(env_dir("LOCALAPPDATA")?
+            .join("Attune")
+            .join(format!("{name}{}", browser.profile_suffix))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn first(default_prog_id: Option<&str>) -> &'static str {
+        preferred_order(default_prog_id)[0].name
+    }
+
+    #[test]
+    fn the_default_browser_comes_first_if_usable() {
+        assert_eq!(first(Some("ChromeHTML")), "Chrome");
+        assert_eq!(first(Some("BraveHTML.K7PQ")), "Brave");
+        assert_eq!(first(Some("MSEdgeHTM")), "Edge");
+    }
+
+    #[test]
+    fn other_default_browsers_leave_the_usual_order() {
+        for prog_id in [
+            Some("FirefoxURL-308046B0AF4A39CB"),
+            Some("ChromeBHTML"),
+            None,
+        ] {
+            let names: Vec<_> = preferred_order(prog_id).iter().map(|b| b.name).collect();
+            assert_eq!(names, ["Edge", "Chrome", "Brave"]);
+        }
+    }
+
+    #[test]
+    fn browsers_dont_share_a_profile() {
+        let mut suffixes: Vec<_> = BROWSERS.iter().map(|b| b.profile_suffix).collect();
+        suffixes.sort_unstable();
+        suffixes.dedup();
+        assert_eq!(suffixes.len(), BROWSERS.len());
+    }
 }

@@ -538,6 +538,11 @@ YouTube Music has no desktop app. Attune opens it as an app window of an install
 Chromium browser (Edge, Chrome or Brave), in a browser profile kept only for this
 (`%LOCALAPPDATA%\Attune\YouTubeMusicProfile`, or `ATTUNE_YOUTUBE_MUSIC_PROFILE`).
 
+**Which browser:** the default one if it's Edge, Chrome or Brave, else the first of those
+installed, in that order. Firefox can't be used: it has neither Chromium's debug port nor
+`--app`. Each browser has a profile folder of its own (`…Profile` for Edge, `…Profile-Chrome`,
+`…Profile-Brave`), so changing the default browser means signing in again.
+
 **Signing in** happens in the window Attune opens, debug port and all; the profile remembers
 it. In November 2026 Google refused sign-ins there (seen by the user), so the connect screen
 had a separate "Sign in first" window without the port. On 2026-12-21 the user could sign in
@@ -557,6 +562,12 @@ Signing in is optional: the page also plays signed out. The launch command is
 - Browsers ignore `--remote-debugging-port` on the user's default profile, hence the
   profile of its own.
 - Attune never closes the browser to restart it: it holds the user's other windows.
+- **The browser can outlive the music window** (background mode, another window of the
+  profile), debug port included. Until 2026-12-21, Open then waited 30 s for a page that never
+  came, and closing the window while connected went unnoticed. Now, if the page isn't back
+  within 3 s, the same command runs again, which opens it in the running browser; and the
+  connected window is watched by its CDP target ID, which stays the same when the window goes
+  to another site, e.g. to sign in (verified live in Edge 159, for Apple Music).
 - The profile holds the Google sign-in. Keep it out of version control (`/EdgeProfile/`
   is ignored in this repository for that reason).
 
@@ -810,7 +821,8 @@ first and can't be used:
 ### One-time setup
 
 As for YouTube Music: Attune opens music.apple.com as an app window of an installed
-Chromium browser, in a profile kept only for this (`%LOCALAPPDATA%\Attune\AppleMusicProfile`,
+Chromium browser, in a profile kept only for this (`%LOCALAPPDATA%\Attune\AppleMusicProfile`
+with Edge; the browser and folder are chosen as in section 4,
 or `ATTUNE_APPLE_MUSIC_PROFILE`), on debug port `9225`. **Apple's sign-in works in the
 debugged window** (verified live by the user).
 

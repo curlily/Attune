@@ -32,6 +32,8 @@ pub struct ProviderAvailability {
     /// A website in a browser window Attune opens itself. The user signs in
     /// to it there, once.
     pub in_browser: bool,
+    /// The browser that window opens in ("Edge").
+    pub browser: Option<String>,
 }
 
 /// Check every known provider.
@@ -52,7 +54,7 @@ async fn detect(system: &System, config: &ProviderConfig) -> ProviderAvailabilit
     // It counts as running only once Attune's own window is up.
     // Running with a debug port other than the usual one still counts.
     let port = ports::running_port(system, config).unwrap_or(config.debugging_port);
-    if config.browser.is_some() {
+    if let Some(browser) = &config.browser {
         let ready = music_client_running(port, &config.page_url)
             .await
             .unwrap_or(false);
@@ -64,6 +66,7 @@ async fn detect(system: &System, config: &ProviderConfig) -> ProviderAvailabilit
             ready,
             unsupported: None,
             in_browser: true,
+            browser: Some(browser.browser_name.clone()),
         };
     }
 
@@ -102,6 +105,7 @@ async fn detect(system: &System, config: &ProviderConfig) -> ProviderAvailabilit
         ready,
         unsupported,
         in_browser: false,
+        browser: None,
     }
 }
 
