@@ -34,3 +34,9 @@ dist-ssr
 # Local-only settings that name the relay host (kept out of the public repo)
 /.cargo/config.toml
 /scripts/deploy.env
+
+# Tooling for AI assistants (kept out of the public repo)
+/.claude/
+/.agents/
+/.impeccable/
+/skills-lock.json
