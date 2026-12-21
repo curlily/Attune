@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { slide } from "../lib/motion";
+  import { ListPlace, flip, fold } from "../lib/motion";
   import { fadeOverflow } from "../lib/actions";
   import { api, errorText, type ProviderAvailability, type ProviderId } from "../lib/api";
   import { PROVIDER_NAMES, app } from "../lib/app.svelte";
   import Icon from "../lib/Icon.svelte";
   import ProviderLogo from "../lib/ProviderLogo.svelte";
+  import Swap from "../lib/Swap.svelte";
 
   const POLL_MS = 3000;
 
@@ -38,13 +39,13 @@
     SIGN_IN_FIRST.has(provider.id) && provider.inBrowser && provider.installed && !provider.ready;
 
   function describe(provider: ProviderAvailability): { state: string; note?: string; action?: string } {
-    if (provider.id === app.connected) return { state: "Connected", action: `Keep ${provider.displayName}` };
+    if (provider.id === app.connected) return { state: "Connected", action: "Keep" };
     if (provider.unsupported) return { state: "Not supported", note: provider.unsupported };
     if (provider.ready) return { state: "Ready", action: "Connect" };
     if (provider.inBrowser) {
       if (!provider.installed)
         return { state: "No browser", note: "Needs Microsoft Edge, Google Chrome or Brave." };
-      return { state: "Not open", action: `Open ${provider.displayName}` };
+      return { state: "Not open", action: "Open" };
     }
     if (provider.running)
       return {
@@ -52,7 +53,7 @@
         note: `${provider.displayName} restarts once to connect. Your music pauses for a few seconds.`,
         action: "Restart and connect",
       };
-    if (provider.installed) return { state: "Not open", action: `Open ${provider.displayName}` };
+    if (provider.installed) return { state: "Not open", action: "Open" };
     return { state: "Not installed" };
   }
 
@@ -65,7 +66,7 @@
     }
   }
 
-  /** Back to the lobby with the app that's still connected (from "Change"). */
+  /** Back to the lobby with the app that's still connected. */
   function back() {
     app.choosingProvider = false;
   }
@@ -117,148 +118,192 @@
   let sorted = $derived(
     [...app.providers].sort((a, b) => Number(b.installed) - Number(a.installed)),
   );
+
+  const list = new ListPlace();
+  $effect.pre(() => {
+    void sorted;
+    list.remember();
+  });
 </script>
 
 <div class="connect scroll" use:fadeOverflow>
-  {#if app.connected}
-    <button class="btn ghost back" onclick={back} disabled={busy !== null}>
-      <Icon name="back" size={14} /> Back
-    </button>
+<div class="inner">
+  <h2 class="display arrive">{app.connected ? "Switch music app" : "Connect your music app"}</h2>
+  {#if !app.connected}
+    <p class="muted intro arrive" style:--i="1">
+      Attune follows along in your own app. You keep using it for play, pause, skip
+      and the queue.
+    </p>
   {/if}
-  <h2 class="section-title">{app.connected ? "Switch music app" : "Connect your music app"}</h2>
-  <p class="muted intro">
-    Attune follows along in your own app. You keep using it for play, pause, skip
-    and the queue.
-  </p>
 
   {#if app.providersError}
-    <p class="error-text lookup" role="alert">{app.providersError}</p>
+    <p class="error-text lookup" role="alert" transition:fold>{app.providersError}</p>
   {/if}
 
-  {#each sorted as provider (provider.id)}
+  <div class="list" bind:this={list.el}>
+  {#each sorted as provider, index (provider.id)}
     {@const info = describe(provider)}
-    <div class="card" class:highlight={provider.ready || provider.id === app.connected} class:dim={!info.action}>
+    {@const connected = provider.id === app.connected}
+    <div class="slot" animate:flip={{ list }}>
+    <div class="card arrive" class:dim={!info.action} style:--i={index + 2}>
       <div class="row">
-        <ProviderLogo provider={provider.id} size={20} />
-        <span class="name">{provider.displayName}</span>
-        <span class="spacer"></span>
-        <span class="state" class:ok={provider.ready || provider.id === app.connected}>{info.state}</span>
-      </div>
-      {#if info.note}
-        <p class="note">{info.note}</p>
-      {/if}
-      {#if needsSignInStep(provider)}
-        <p class="note">To use your account, sign in first, then close that window.</p>
-      {/if}
-      {#if info.action}
-        <div class="actions">
-          {#if needsSignInStep(provider)}
-            <button class="btn" disabled={busy !== null} onclick={() => signIn(provider.id)}>Sign in first</button>
-          {/if}
+        <span class="tile"><ProviderLogo provider={provider.id} size={22} /></span>
+        <span class="who">
+          <span class="name">{provider.displayName}</span>
+          <span class="state" class:ok={provider.ready || connected}><Swap value={info.state}>{info.state}</Swap></span>
+        </span>
+        {#if needsSignInStep(provider)}
+          <button class="btn" disabled={busy !== null} onclick={() => signIn(provider.id)}>Sign in</button>
+        {/if}
+        {#if info.action}
           <button
             class="btn"
-            class:primary={provider.ready && provider.id !== app.connected}
+            class:primary={provider.ready && !connected}
             disabled={busy !== null}
             aria-busy={busy === provider.id}
+            aria-label={busy === provider.id ? undefined : `${info.action} ${provider.displayName}`}
             onclick={() => connect(provider.id)}
           >
-            {#if busy === provider.id}
-              <span class="spinner"></span> Connecting…
-            {:else}
-              {info.action}
-            {/if}
+            <Swap value={busy === provider.id ? "busy" : info.action}>
+              {#if busy === provider.id}
+                <span class="spinner"></span> Connecting…
+              {:else}
+                {info.action}
+              {/if}
+            </Swap>
           </button>
-        </div>
-      {:else if DOWNLOAD[provider.id] && !provider.unsupported}
-        <div class="actions">
-          <button class="btn" onclick={() => api.openUrl(DOWNLOAD[provider.id]!).catch(() => {})}>
-            Get {provider.displayName}
-          </button>
-        </div>
+        {:else if DOWNLOAD[provider.id] && !provider.unsupported}
+          <button
+            class="btn"
+            aria-label="Get {provider.displayName}"
+            onclick={() => api.openUrl(DOWNLOAD[provider.id]!).catch(() => {})}>Get</button
+          >
+        {/if}
+      </div>
+      {#if info.note}
+        <p class="note" transition:fold>{info.note}</p>
+      {/if}
+      {#if needsSignInStep(provider)}
+        <p class="note" transition:fold>Sign in first, then close that window.</p>
       {/if}
       {#if error?.id === provider.id}
-        <p class="error-text" role="alert" transition:slide={{ duration: 160 }}>{error.text}</p>
+        <p class="error-text" role="alert" transition:fold>{error.text}</p>
       {/if}
     </div>
+    </div>
   {/each}
+  </div>
+</div>
 </div>
 
 <style>
   .connect {
+    display: flex;
+    flex-direction: column;
+    justify-content: safe center;
     height: 100%;
-    padding: 16px 14px;
+    padding: clamp(16px, 4cqi, 48px) clamp(14px, 4cqi, 48px);
+  }
+  .inner {
+    width: 100%;
+    max-width: 820px;
+    margin: 0 auto;
+  }
+  .display {
+    font-size: clamp(22px, 3.4cqi, 34px);
   }
 
   .intro {
-    margin: 0 0 14px;
+    max-width: 60ch;
+    margin: 8px 0 0;
   }
 
-  .back {
-    margin: -6px 0 8px -8px;
-    height: 28px;
-    padding: 0 8px;
-    color: var(--text-2);
+  .list {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+    margin-top: clamp(14px, 2.4cqi, 24px);
+  }
+  @container page (min-width: 700px) {
+    .list {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+  }
+  .slot {
+    display: grid;
   }
 
   .card {
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+    min-width: 0;
     padding: 12px;
-    margin-bottom: 8px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    background: var(--surface-1);
     transition:
-      border-color var(--base),
-      background var(--base);
-  }
-  .card.highlight {
-    border-color: color-mix(in srgb, var(--accent) 45%, transparent);
+      background var(--base),
+      box-shadow var(--base);
   }
   .card.dim {
     background: transparent;
+    box-shadow: 0 0 0 1px var(--border);
   }
   .card.dim .name {
     color: var(--text-2);
   }
 
+  /* One line per app: its logo, its name over how it's doing, what to do. */
   .row {
     display: flex;
     align-items: center;
-    gap: 9px;
+    gap: 8px;
+  }
+  .tile {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: 11px;
+    background: var(--surface-2);
+  }
+  .who {
+    display: grid;
+    flex: 1;
+    min-width: 0;
+    padding-left: 4px;
+    line-height: 1.35;
   }
   .name {
+    overflow: hidden;
     font-weight: 600;
-  }
-  .spacer {
-    flex: 1;
+    white-space: nowrap;
+    text-overflow: ellipsis;
   }
   .state {
-    padding: 1px 8px;
-    border-radius: 20px;
-    background: var(--surface-2);
     color: var(--text-2);
-    font-size: 11.5px;
+    font-size: 12px;
+    transition: color var(--base);
   }
   .state.ok {
-    background: var(--success-tint);
     color: var(--success);
+  }
+  .row .btn {
+    flex: none;
+    height: 34px;
+    padding: 0 14px;
   }
 
   .note {
-    margin: 8px 0 0;
+    margin: 0;
     color: var(--text-2);
     font-size: 12px;
   }
-
-  .actions {
-    display: flex;
-    gap: 8px;
-    margin-top: 10px;
-  }
-  .actions .btn {
-    flex: 1 1 auto;
+  .card .error-text {
+    margin: 0;
   }
   .lookup {
-    margin: 0 0 12px;
+    margin: 12px 0 0;
   }
   .btn:disabled {
     opacity: 0.6;

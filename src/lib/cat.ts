@@ -101,19 +101,20 @@ const ZZZ =
 export function catMarkup(pose: Pose, id: string): string {
   const [ear, inner] = EARS[pose] ?? [EAR, INNER];
   const [flickEar, flickInner] = FLICK[pose] ?? [ear, inner];
-  // Each ear carries its flicked shape for Logo.svelte's keyframes.
-  const part = (side: "l" | "r", d: string, flicked: string) => {
-    const [at, to] = side === "l" ? [d, flicked] : [mirror(d), mirror(flicked)];
-    return `<path class="ear-${side}" d="${at}" style="--ear:path('${at}');--flick:path('${to}')"/>`;
+  // Each ear carries its flicked shape for Logo.svelte's keyframes, and
+  // the tilted one a boop (a click on the cat) flicks it to.
+  const part = (side: "l" | "r", d: string, flicked: string, tilt: string) => {
+    const [at, to, tip] = side === "l" ? [d, flicked, tilt] : [mirror(d), mirror(flicked), mirror(tilt)];
+    return `<path class="ear-${side}" d="${at}" style="--ear:path('${at}');--flick:path('${to}');--tilt:path('${tip}')"/>`;
   };
   const cuts =
-    `<g fill="#000" stroke="#000" stroke-width="3.5" stroke-linejoin="round">${part("l", inner, flickInner)}${part("r", inner, flickInner)}</g>` +
+    `<g fill="#000" stroke="#000" stroke-width="3.5" stroke-linejoin="round">${part("l", inner, flickInner, INNER_TILT)}${part("r", inner, flickInner, INNER_TILT)}</g>` +
     `<g class="eyes" fill="#000" stroke="#000">${eye(pose, 50 - EYE.x, EYE.y, 1)}${eye(pose, 50 + EYE.x, EYE.y, -1)}</g>` +
     `<path d="${pose === "worried" ? MOUTH_WOBBLE : MOUTH}" fill="none" stroke="#000" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>`;
   return (
     `<g class="cat"><mask id="${id}" maskUnits="userSpaceOnUse" x="-20" y="-20" width="140" height="140">` +
     `<rect x="-20" y="-20" width="140" height="140" fill="#fff"/>${cuts}</mask>` +
-    `<g mask="url(#${id})" fill="currentColor"><path d="${SKULL}"/>${part("l", ear, flickEar)}${part("r", ear, flickEar)}</g></g>` +
+    `<g mask="url(#${id})" fill="currentColor"><path d="${SKULL}"/>${part("l", ear, flickEar, EAR_TILT)}${part("r", ear, flickEar, EAR_TILT)}</g></g>` +
     (pose === "asleep" ? ZZZ : "")
   );
 }

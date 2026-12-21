@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { fade, fly } from "./motion";
-  import { cubicOut } from "svelte/easing";
+  import { fly } from "./motion";
   import { app } from "./app.svelte";
   import Icon, { type IconName } from "./Icon.svelte";
 
@@ -14,12 +13,12 @@
 
 <!-- One at a time, the latest, clear of the session's buttons. The tiny view
      shows it in its own line. -->
-<div class="toasts" aria-live="polite" style:bottom="{app.showSettings ? 10 : app.footerHeight + 10}px">
+<div class="toasts" aria-live="polite" style:bottom="12px">
   {#each app.tiny ? [] : app.toasts.slice(-1) as toast (toast.id)}
     <div
       class="toast {toast.tone}"
-      in:fly={{ y: 16, duration: 240, easing: cubicOut }}
-      out:fade={{ duration: 140 }}
+      in:fly={{ y: 18, duration: 300 }}
+      out:fly={{ y: 8, duration: 150 }}
     >
       <Icon name={ICON[toast.tone]} size={15} />
       <span>{toast.text}</span>
@@ -42,8 +41,9 @@
 <style>
   .toasts {
     position: fixed;
-    left: 10px;
-    right: 10px;
+    left: 50%;
+    width: min(440px, calc(100% - 20px));
+    transform: translateX(-50%);
     display: grid;
     pointer-events: none;
     z-index: 10;
@@ -55,11 +55,11 @@
     display: flex;
     align-items: center;
     gap: 9px;
-    padding: 8px 6px 8px 11px;
+    padding: 8px 6px 8px 12px;
     border: 1px solid var(--border-strong);
-    border-radius: var(--radius);
-    background: var(--surface-3);
-    box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+    border-radius: 14px;
+    background: var(--surface-1);
+    box-shadow: 0 10px 30px rgb(0 0 0 / 0.22);
     pointer-events: auto;
   }
   .toast span {

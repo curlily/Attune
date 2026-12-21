@@ -1,6 +1,6 @@
 <script lang="ts">
-  import { tick } from "svelte";
-  import { flip, slide } from "./motion";
+  import { tick, untrack } from "svelte";
+  import { ListPlace, flip, fly } from "./motion";
   import { api, errorText, type QueueItem, type RuntimeStatus } from "./api";
   import { app } from "./app.svelte";
   import Cover from "./Cover.svelte";
@@ -8,21 +8,48 @@
   import Marquee from "./Marquee.svelte";
   import Section from "./Section.svelte";
 
-  let { status, shown = true }: { status: RuntimeStatus; shown?: boolean } = $props();
+  let { status }: { status: RuntimeStatus } = $props();
 
   /** Row height in px; dragging maps pointer movement to positions with it. */
-  const ROW = 42;
+  const ROW = 54;
   /** Longer queues show this many and a count of the rest. */
   const SHOWN = 150;
 
+  /** How long a change made here may take to show in the session. */
+  const CONFIRM_MS = 3000;
+
   // The upcoming songs as shown. Follows the session, except while dragging
-  // and until the server confirms a move or removal made here.
-  let order = $state<QueueItem[]>([]);
-  let holding = $state(false);
+  // and while a change made here is on its way: until the session's status
+  // shows it. The server answers before that status arrives, and showing
+  // the older one in between brought a removed row back for a moment.
+  let order = $state<QueueItem[]>(untrack(() => status.queue.slice(1)));
+  /** A change made here, and a test for the session's queue having it. */
+  interface Change {
+    done: (queue: QueueItem[]) => boolean;
+  }
+  // Each waits on its own: with one slot, the first of two quick removals
+  // ended the wait for both, and the second row came back for a moment.
+  let changes = $state.raw<Change[]>([]);
   $effect(() => {
-    const upcoming = status.queue.slice(1);
-    if (!holding && !drag) order = upcoming;
+    const queue = status.queue;
+    const waiting = changes.filter((change) => !change.done(queue));
+    if (waiting.length !== changes.length) changes = waiting;
+    if (waiting.length === 0 && !drag) order = queue.slice(1);
   });
+
+  /** Make a change here, then show the session again once it has it. */
+  async function change(call: () => Promise<void>, done: Change["done"]) {
+    const entry: Change = { done };
+    const forget = () => (changes = changes.filter((other) => other !== entry));
+    changes = [...changes, entry];
+    try {
+      await call();
+      setTimeout(forget, CONFIRM_MS);
+    } catch (error) {
+      forget();
+      app.toast(errorText(error), "error");
+    }
+  }
 
   let warnings = $derived(new Map(status.warnings.map((w) => [w.entryId, w])));
 
@@ -33,17 +60,37 @@
     dy: number;
   }
   let drag = $state<Drag | null>(null);
+  /** Just let go of: it glides into its place, on top until it's there. */
+  let settling = $state<string | null>(null);
   /** The row under the pointer: its long title pans. */
   let hovered = $state<string | null>(null);
 
   let visibleItems = $derived(order.slice(0, SHOWN));
+  const list = new ListPlace();
+  $effect.pre(() => {
+    void [visibleItems, status];
+    list.remember();
+  });
 
+  // The window follows the pointer, not the grip: reordering moves the
+  // row's element, which loses pointer capture, and a quick drag left the
+  // grip behind and stopped getting moves.
   function startDrag(event: PointerEvent, item: QueueItem) {
     if (event.button !== 0 || !app.canControl) return;
+    event.preventDefault();
     const from = order.findIndex((entry) => entry.entryId === item.entryId);
     drag = { entryId: item.entryId, from, startY: event.clientY, dy: 0 };
-    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+    window.addEventListener("pointermove", moveDrag);
+    window.addEventListener("pointerup", endDrag);
+    window.addEventListener("pointercancel", endDrag);
   }
+
+  function stopListening() {
+    window.removeEventListener("pointermove", moveDrag);
+    window.removeEventListener("pointerup", endDrag);
+    window.removeEventListener("pointercancel", endDrag);
+  }
+  $effect(() => stopListening);
 
   function moveDrag(event: PointerEvent) {
     if (!drag) return;
@@ -54,10 +101,13 @@
   }
 
   async function endDrag() {
+    stopListening();
     if (!drag) return;
     const { entryId, from } = drag;
     const to = order.findIndex((entry) => entry.entryId === entryId);
     drag = null;
+    settling = entryId;
+    setTimeout(() => settling === entryId && (settling = null), 240);
     if (to !== from) await commitMove(entryId, to);
   }
 
@@ -74,41 +124,31 @@
 
   /** `to` counts upcoming songs; the session counts the current song as 0. */
   async function commitMove(entryId: string, to: number) {
-    holding = true;
-    try {
-      await api.queueMove(entryId, to + 1);
-    } catch (error) {
-      app.toast(errorText(error), "error");
-    } finally {
-      holding = false;
-      order = status.queue.slice(1);
-    }
+    await change(
+      () => api.queueMove(entryId, to + 1),
+      (queue) => queue.findIndex((entry) => entry.entryId === entryId) === to + 1,
+    );
   }
 
+  /** The song "Play now" was pressed on, until it's asked for. */
+  let starting = $state<string | null>(null);
+
   async function playNow(item: QueueItem) {
-    holding = true;
-    order = order.filter((entry) => entry.entryId !== item.entryId);
-    try {
-      await api.queuePlayNow(item.entryId);
-    } catch (error) {
-      app.toast(errorText(error), "error");
-    } finally {
-      holding = false;
-      order = status.queue.slice(1);
-    }
+    // Its row stays until the song starts, and its cover flies from there.
+    starting = item.entryId;
+    await change(
+      () => api.queuePlayNow(item.entryId),
+      (queue) => queue[0]?.entryId === item.entryId,
+    );
+    if (starting === item.entryId) starting = null;
   }
 
   async function remove(item: QueueItem) {
-    holding = true;
     order = order.filter((entry) => entry.entryId !== item.entryId);
-    try {
-      await api.queueRemove(item.entryId);
-    } catch (error) {
-      app.toast(errorText(error), "error");
-    } finally {
-      holding = false;
-      order = status.queue.slice(1);
-    }
+    await change(
+      () => api.queueRemove(item.entryId),
+      (queue) => !queue.some((entry) => entry.entryId === item.entryId),
+    );
   }
 
   /** What a keyboard move did, for screen readers. */
@@ -141,70 +181,71 @@
   }
 </script>
 
-<Section {shown} id="queue" title="Up next" count={order.length} locked={app.canControl ? null : "Host controls"} grow>
+<Section title="Playing Next" count={order.length || undefined} locked={app.canControl ? null : "Host controls"}>
   <p class="sr-only" aria-live="polite">{moved}</p>
   {#if order.length === 0}
-    <p class="empty muted">Queue songs in {app.providerName} and everyone gets them.</p>
+    <p class="empty muted" in:fly={{ y: 6, duration: 300 }}><Icon name="music" size={14} /> Nothing up next</p>
   {/if}
-  <ol style:--row="{ROW}px">
+  <ol bind:this={list.el} style:--row="{ROW}px">
     {#each visibleItems as item (item.entryId)}
       {@const warning = warnings.get(item.entryId)}
       <li
         class:dragging={drag?.entryId === item.entryId}
+        class:settling={settling === item.entryId}
+        class:starting={starting === item.entryId}
+        class:editable={app.canControl}
         onpointerenter={() => (hovered = item.entryId)}
         onpointerleave={() => (hovered = null)}
         style:transform="translateY({offset(item)}px)"
-        animate:flip={{ duration: drag?.entryId === item.entryId ? 0 : 180 }}
-        out:slide={{ duration: 180 }}
+        animate:flip={{ list, duration: drag?.entryId === item.entryId ? 0 : 260 }}
+        in:fly={{ y: 10, duration: 320 }}
+        out:fly={{ x: -14, duration: 150 }}
       >
         {#if app.canControl}
-        <button
-          id="grip-{item.entryId}"
-          class="grip"
-          title="Drag to reorder"
-          aria-label="Move {item.track.title}. Use the arrow keys to move it."
-          onpointerdown={(event) => startDrag(event, item)}
-          onpointermove={moveDrag}
-          onpointerup={endDrag}
-          onpointercancel={endDrag}
-          onkeydown={(event) => onGripKey(event, item)}
-        >
-          <Icon name="grip" size={14} />
-        </button>
         <!-- Only the cover plays: the song changes for everyone, so a stray
              click on the row mustn't. -->
         <button
           class="cover"
+          data-cover={item.entryId}
           title="Play now"
           aria-label="Play {item.track.title} now"
           onclick={() => playNow(item)}
         >
-          <Cover url={item.track.coverUrl} lazy />
+          <Cover url={item.track.coverUrl} lazy size={40} />
           <span class="play-mark"><Icon name="play" size={14} /></span>
         </button>
         {:else}
-        <span class="cover"><Cover url={item.track.coverUrl} lazy /></span>
+        <span class="cover" data-cover={item.entryId}><Cover url={item.track.coverUrl} lazy size={40} /></span>
         {/if}
         <span class="song">
           <Marquee class="title" active={hovered === item.entryId && !drag}>{item.track.title}</Marquee>
           <span class="artist">
             {#if !item.playableHere}
-              <span class="missing">Not on {app.providerName} for you</span>
+              <span class="missing"><Icon name="alert" size={12} /> Not on {app.providerName} for you</span>
             {:else if warning}
-              <span class="missing">{warning.missingFor.join(", ")} can't play this</span>
+              <span class="missing"><Icon name="alert" size={12} /> {warning.missingFor.join(", ")} can't play this</span>
             {:else}
               {item.track.artists.join(", ")}
             {/if}
             {#if item.addedBy}<span class="added">· added by {item.addedBy}</span>{/if}
           </span>
         </span>
-        {#if warning || !item.playableHere}
-          <span class="flag"><Icon name="alert" size={14} /></span>
-        {/if}
         {#if app.canControl}
-          <button class="icon-btn remove" title="Remove from the queue" onclick={() => remove(item)}>
-            <Icon name="trash" size={14} label="Remove {item.track.title}" />
-          </button>
+          <span class="tools">
+            <button
+              id="grip-{item.entryId}"
+              class="icon-btn grip"
+              title="Drag to reorder"
+              aria-label="Move {item.track.title}. Use the arrow keys to move it."
+              onpointerdown={(event) => startDrag(event, item)}
+              onkeydown={(event) => onGripKey(event, item)}
+            >
+              <Icon name="grip" size={14} />
+            </button>
+            <button class="icon-btn remove" title="Remove from the queue" onclick={() => remove(item)}>
+              <Icon name="trash" size={14} label="Remove {item.track.title}" />
+            </button>
+          </span>
         {/if}
       </li>
     {/each}
@@ -221,50 +262,88 @@
     list-style: none;
   }
 
+  /* The cover sits under the section's title; the row's fill reaches past
+     it on both sides (Section leaves that room). */
   li {
     position: relative;
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 12px;
     height: var(--row);
-    padding-right: 6px;
-    border-radius: var(--radius);
+    margin-inline: -8px;
+    padding-inline: 8px;
+    border-radius: 12px;
     background: transparent;
     transition:
       background var(--fast),
-      box-shadow var(--fast);
+      box-shadow var(--base),
+      scale var(--base) var(--ease-out);
+  }
+  li.settling {
+    z-index: 1;
+    transition:
+      background var(--fast),
+      box-shadow var(--base),
+      scale var(--base) var(--ease-out),
+      transform 220ms var(--ease-arrive);
   }
   li:hover {
-    background: color-mix(in oklab, var(--accent) 7%, transparent);
+    background: var(--surface-2);
   }
+  /* A hairline between songs, hidden next to the one pointed at. */
+  li + li::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 60px;
+    right: 8px;
+    height: 1px;
+    background: var(--border);
+    transition: opacity var(--fast);
+  }
+  li:hover::before,
+  li:hover + li::before,
+  li.dragging::before,
+  li.dragging + li::before {
+    opacity: 0;
+  }
+  /* Picked up: it lifts, and follows the pointer exactly. */
   li.dragging {
     z-index: 2;
     background: var(--surface-3);
-    box-shadow: 0 8px 22px rgb(0 0 0 / 0.4);
-    transition: none;
+    box-shadow: 0 10px 26px rgb(0 0 0 / 0.38);
+    scale: 1.02;
+    transition:
+      background var(--fast),
+      box-shadow var(--base),
+      scale var(--base) var(--ease-out);
   }
 
+  /* Over the end of the row while it's pointed at, which gives them room. */
+  .tools {
+    position: absolute;
+    right: 6px;
+    display: flex;
+    opacity: 0;
+    transform: translateX(4px);
+    pointer-events: none;
+    transition:
+      opacity var(--fast),
+      transform var(--base) var(--ease-arrive);
+  }
+  li:hover .tools,
+  li.dragging .tools,
+  li:has(:focus-visible) .tools {
+    opacity: 1;
+    transform: none;
+    pointer-events: auto;
+  }
+  li.editable:is(:hover, .dragging, :has(:focus-visible)) .song {
+    padding-right: 62px;
+  }
   .grip {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 24px;
-    height: 30px;
-    margin-right: -4px;
-    padding: 0;
-    border: 0;
-    border-radius: var(--radius-sm);
-    background: transparent;
-    color: var(--text-3);
     cursor: grab;
     touch-action: none;
-    opacity: 0;
-    transition: opacity var(--fast);
-  }
-  li:hover .grip,
-  li.dragging .grip,
-  .grip:focus-visible {
-    opacity: 1;
   }
   li.dragging .grip {
     cursor: grabbing;
@@ -282,6 +361,7 @@
     transition: opacity var(--fast);
   }
   li:hover .play-mark,
+  li.starting .play-mark,
   .cover:focus-visible .play-mark {
     opacity: 1;
   }
@@ -292,6 +372,12 @@
   li:hover .added,
   li:focus-within .added {
     display: inline;
+    animation: appear var(--base);
+  }
+  @keyframes appear {
+    from {
+      opacity: 0;
+    }
   }
 
   .cover {
@@ -299,12 +385,12 @@
     display: grid;
     place-items: center;
     flex: none;
-    width: 32px;
-    height: 32px;
+    width: 42px;
+    height: 42px;
     padding: 0;
     overflow: hidden;
     border: 0;
-    border-radius: var(--radius-sm);
+    border-radius: 8px;
     background: var(--surface-2);
     color: var(--text-3);
   }
@@ -321,7 +407,7 @@
     flex: 1;
     display: flex;
     flex-direction: column;
-    padding-left: 4px;
+    line-height: 1.35;
   }
   .song span {
     overflow: hidden;
@@ -338,27 +424,21 @@
   .missing {
     color: var(--warning);
   }
-
-  .flag {
-    color: var(--warning);
+  .missing :global(svg) {
+    display: inline;
+    vertical-align: -1.5px;
   }
 
-  .remove {
-    opacity: 0;
-    transition:
-      opacity var(--fast),
-      background var(--fast),
-      color var(--fast);
-  }
-  li:hover .remove,
-  .remove:focus-visible {
-    opacity: 1;
-  }
   .remove:hover {
     color: var(--danger);
   }
 
-  .empty,
+  .empty {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin: 2px 0 0;
+  }
   .more {
     margin: 4px 0 0;
     font-size: 12px;

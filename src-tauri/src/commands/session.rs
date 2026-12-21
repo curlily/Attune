@@ -220,6 +220,20 @@ pub async fn join_session(
     code: String,
 ) -> Result<SessionInfo, AppError> {
     let credentials = JoinCredentials::from_code(&code)?;
+    // Tell the window once the session is known to exist, so it says
+    // "finding songs" only then. A missing one fails in `start` as before;
+    // when the server can't say (an older one), the window isn't told.
+    let config = {
+        let settings = state.settings();
+        SessionClientConfig::new(
+            settings.server_url.clone(),
+            settings.client_id.clone(),
+            settings.display_name.clone().unwrap_or_default(),
+        )
+    };
+    if let Ok(Some(true)) = SessionClient::exists(&config, &credentials.code).await {
+        let _ = app.emit("join-found", ());
+    }
     start(app, &state, Entry::Join(credentials)).await
 }
 

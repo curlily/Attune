@@ -14,8 +14,6 @@ import {
 } from "./api";
 import { saveTheme, savedTheme, systemMode, watchSystemMode, type Mode, type ThemeChoice } from "./theme";
 
-export type SectionId = "queue" | "listeners";
-
 export type Screen = "loading" | "firstRun" | "connect" | "lobby" | "jam";
 export type Tone = "info" | "success" | "warning" | "error";
 
@@ -31,10 +29,12 @@ export interface Toast {
 const JOIN_PAGE = "https://curlily.github.io/Attune/?join=";
 
 const TOAST_MS = 5000;
-/** The window's width (page px), always: tauri.conf.json fixes it too. */
-export const WINDOW_WIDTH = 380;
-/** The window's full height; it can be made shorter, down to TINY_HEIGHT. */
-export const FULL_HEIGHT = 640;
+/** The window can be any size from these up (page px; tauri.conf.json
+ *  starts it at 360 × 560). Only a session goes shorter, into the tiny view. */
+export const MIN_WIDTH = 360;
+export const MIN_HEIGHT = 440;
+/** The tiny view's size. */
+export const TINY_WIDTH = 380;
 export const TINY_HEIGHT = 96;
 /** Below this the session shows only the tiny view. */
 const TINY_BELOW = 190;
@@ -47,7 +47,7 @@ const TINY_BELOW = 190;
  * The page's devicePixelRatio carries the display scale and the text
  * scale; the window's scale factor only the display's. Either way round:
  * checked with WebView2 forced to 1.0 and to 1.5 on a 1.25 display, the
- * page got its 380 px both times and the lobby fit.
+ * page got its 380 px both times.
  */
 export async function windowSize(width: number, height: number): Promise<LogicalSize> {
   const display = await getCurrentWindow()
@@ -104,8 +104,6 @@ class App {
   providersError = $state<string | null>(null);
   /** "Leave" was pressed once and asks again. */
   confirmLeave = $state(false);
-  /** Height of the session view's buttons, which messages stay clear of. */
-  footerHeight = $state(0);
   #showSettings = $state(false);
   /** Which settings page is open: the list, or one of its sub-pages. */
   settingsPage = $state<"main" | "overlay">("main");
@@ -119,10 +117,8 @@ class App {
   }
   /** "Change" in the lobby: choosing another music app while one is connected. */
   choosingProvider = $state(false);
-  /** The window's height; the session view shows less as it shrinks. */
+  /** The window's height; a short one shows the session as the tiny view. */
   height = $state(window.innerHeight);
-  /** The lobby's content height, which the window fits. */
-  lobbyHeight = $state(0);
   pinned = $state(false);
   /** "auto" takes the connected music app's colour. */
   theme = $state<ThemeChoice>(savedTheme());
@@ -130,11 +126,6 @@ class App {
   mode = $state<Mode>(systemMode());
   /** Take songs someone in the session can't play out of the queue. */
   autoRemove = $state(readFlag("attune.autoRemove"));
-  /** Session view sections folded to their title (remembered). */
-  collapsed = $state<Record<SectionId, boolean>>({
-    queue: readFlag("attune.section.queue.collapsed"),
-    listeners: readFlag("attune.section.listeners.collapsed"),
-  });
   /** Join code from a attune:// link, joined as soon as the lobby can. */
   linkCode = $state<string | null>(null);
   /** Bumped each time the window is shown, to replay the opening animation. */
@@ -143,8 +134,8 @@ class App {
   #nextToast = 1;
   /** Counts status events, so a slower command result can't undo a newer one. */
   #statusEvents = 0;
-  /** Height to go back to from the tiny view. */
-  #heightBeforeTiny = FULL_HEIGHT;
+  /** Size to go back to from the tiny view. */
+  #sizeBeforeTiny: [number, number] | null = null;
   /** Entries already asked to be removed, so each is asked for once. */
   #removing = new Set<string>();
 
@@ -193,16 +184,9 @@ class App {
 
   async init() {
     this.height = window.innerHeight;
-    // Put a window that came up the wrong width back to the right one.
-    if (window.innerWidth !== WINDOW_WIDTH) void this.setHeight(window.innerHeight || FULL_HEIGHT);
     this.mode = systemMode();
     watchSystemMode((mode) => (this.mode = mode));
-    window.addEventListener("resize", () => {
-      this.height = window.innerHeight;
-      if (window.devicePixelRatio === this.#ratio) this.#steadyHeight = this.height;
-    });
-    this.#refitOnTextSize();
-    void this.#applyLimits();
+    window.addEventListener("resize", () => (this.height = window.innerHeight));
     await Promise.all([
       events.onStatus((status) => this.#onStatus(status)),
       events.onNotice((notice) => this.#onNotice(notice)),
@@ -240,11 +224,6 @@ class App {
     this.loaded = true;
     const link = await api.takeJoinLink().catch(() => null);
     if (link) this.#onJoinLink(link);
-  }
-
-  toggleSection(id: SectionId) {
-    this.collapsed[id] = !this.collapsed[id];
-    writeFlag(`attune.section.${id}.collapsed`, this.collapsed[id]);
   }
 
   setAutoRemove(on: boolean) {
@@ -324,22 +303,28 @@ class App {
     }
     this.status = null;
     this.code = null;
-    await this.setHeight(FULL_HEIGHT);
+    await this.leaveTiny();
   }
 
-  async copyCode() {
-    await this.#copy(this.code, `Copied ${this.code}`);
+  /** The button that just copied something (`at`): it says so itself. */
+  copied = $state<string | null>(null);
+  #copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  async copyCode(at: string) {
+    await this.#copy(this.code, at);
   }
 
-  async copyLink() {
-    await this.#copy(this.code && JOIN_PAGE + this.code, "Copied the link");
+  async copyLink(at: string) {
+    await this.#copy(this.code && JOIN_PAGE + this.code, at);
   }
 
-  async #copy(text: string | null, done: string) {
+  async #copy(text: string | null, at: string) {
     if (!text) return;
     try {
       await navigator.clipboard.writeText(text);
-      this.toast(done, "success");
+      this.copied = at;
+      clearTimeout(this.#copiedTimer);
+      this.#copiedTimer = setTimeout(() => (this.copied = null), 1600);
     } catch {
       this.toast("Copying didn't work. Try again.", "error");
     }
@@ -385,70 +370,54 @@ class App {
     this.toasts = this.toasts.filter((toast) => toast.id !== id);
   }
 
-  /** Snap to the tiny view, or back to the height it had before. */
+  /** Snap to the tiny view, or back to the size it had before. */
   async toggleTiny() {
     if (this.tiny) {
-      await this.setHeight(this.#heightBeforeTiny);
+      await this.leaveTiny();
     } else {
-      this.#heightBeforeTiny = this.height;
-      await this.setHeight(TINY_HEIGHT);
+      this.#sizeBeforeTiny = [window.innerWidth, window.innerHeight];
+      await this.setSize(TINY_WIDTH, TINY_HEIGHT);
     }
   }
 
-  /** devicePixelRatio, and the page's height while the window had it. */
-  #ratio = window.devicePixelRatio;
-  #steadyHeight = window.innerHeight;
-
-  /**
-   * The Text size setting changed while open (or the window moved to a
-   * screen with another scale): refit the window so the page keeps its
-   * height. Only a change of devicePixelRatio counts: refitting on every
-   * resize event fought the user dragging the window's edge (the page's
-   * width lags behind the window's mid-drag), so the window flickered and
-   * jumped when let go.
-   */
-  #refitOnTextSize() {
-    matchMedia(`(resolution: ${this.#ratio}dppx)`).addEventListener(
-      "change",
-      () => {
-        this.#ratio = window.devicePixelRatio;
-        void this.setHeight(this.#steadyHeight);
-        this.#refitOnTextSize();
-      },
-      { once: true },
-    );
+  /** Out of the tiny view (or a window too short for the screen it shows):
+   *  back to the size from before, or at least the smallest full one. */
+  async leaveTiny() {
+    const [width, height] = this.#sizeBeforeTiny ?? [window.innerWidth, window.innerHeight];
+    this.#sizeBeforeTiny = null;
+    const unchanged = width === window.innerWidth && height === window.innerHeight;
+    if (unchanged && width >= MIN_WIDTH && height >= MIN_HEIGHT) return;
+    await this.setSize(Math.max(MIN_WIDTH, width), Math.max(MIN_HEIGHT, height));
   }
 
   /**
-   * Resize to `height`, always at the fixed width. Never read the width
-   * back from the page: early in start-up the web view can report a much
-   * smaller one, and sending that back locked a friend's window at a sliver.
+   * Resize to `width` x `height` page px. Never read a size back from the
+   * page early in start-up: the web view can report a much smaller one, and
+   * sending that back once locked a friend's window at a sliver.
    */
-  async setHeight(height: number) {
-    height = Math.round(height);
-    if (height === this.height && window.innerWidth === WINDOW_WIDTH) return;
+  async setSize(width: number, height: number) {
     try {
-      await this.#applyLimits();
-      await getCurrentWindow().setSize(await windowSize(WINDOW_WIDTH, height));
+      await getCurrentWindow().setSize(await windowSize(Math.round(width), Math.round(height)));
     } catch (error) {
       this.toast(errorText(error), "error");
     }
   }
 
   /**
-   * Fix the width and bound the height (in page px, see `windowSize`).
-   * tauri.conf.json's limits leave out the resize borders, so these are
-   * set at start-up too, not only when the window is resized from here.
+   * The smallest the window can be dragged to: shorter in a session, which
+   * has the tiny view. tauri.conf.json's limits leave out the resize
+   * borders (see `resizeBorders`), so they're set from here.
    */
-  async #applyLimits() {
-    const win = getCurrentWindow();
-    const borders = await resizeBorders();
-    const limit = async (height: number) => {
-      const size = await windowSize(WINDOW_WIDTH, height);
-      return new LogicalSize(size.width + borders.width, size.height + borders.height);
-    };
-    await win.setMaxSize(await limit(FULL_HEIGHT));
-    await win.setMinSize(await limit(TINY_HEIGHT));
+  async applyLimits(inSession: boolean) {
+    try {
+      const win = getCurrentWindow();
+      const borders = await resizeBorders();
+      const size = await windowSize(MIN_WIDTH, inSession ? TINY_HEIGHT : MIN_HEIGHT);
+      await win.setMinSize(new LogicalSize(size.width + borders.width, size.height + borders.height));
+      await win.setMaxSize(null);
+    } catch {
+      // The limits stay as they were; nothing the user can do about it.
+    }
   }
 
   #onStatus(status: RuntimeStatus) {
@@ -457,7 +426,7 @@ class App {
       // The session is over for us; back to the lobby.
       this.status = null;
       this.code = null;
-      void this.setHeight(FULL_HEIGHT);
+      void this.leaveTiny();
       void this.refreshRejoin();
       return;
     }

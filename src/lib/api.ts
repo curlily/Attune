@@ -272,4 +272,6 @@ export const events = {
     listen<UpdateProgress>("update-progress", (event) => handler(event.payload)),
   onWindowShown: (handler: () => void): Promise<UnlistenFn> =>
     listen("window-shown", () => handler()),
+  /** While joining: the session exists; its songs are being found now. */
+  onJoinFound: (handler: () => void): Promise<UnlistenFn> => listen("join-found", () => handler()),
 };

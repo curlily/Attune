@@ -1,15 +1,25 @@
 <script lang="ts">
-  import { fade } from "./motion";
+  import { tick, type Snippet } from "svelte";
+  import { fade, fold, roll } from "./motion";
+  import { FLIGHT_MS, prepareFlight } from "./flight";
   import type { RuntimeStatus } from "./api";
   import { app } from "./app.svelte";
   import { currentCover, livePosition } from "./current.svelte";
   import Cover from "./Cover.svelte";
   import Icon from "./Icon.svelte";
   import Marquee from "./Marquee.svelte";
+  import Swap from "./Swap.svelte";
   import { api, errorText } from "./api";
   import { formatTime, ownBadge, ownHint, showsOwnBadge } from "./status";
 
-  let { status }: { status: RuntimeStatus } = $props();
+  let {
+    status,
+    action,
+  }: {
+    status: RuntimeStatus;
+    /** The session's main button, at the head of the controls. */
+    action: Snippet;
+  } = $props();
 
   let current = $derived(status.queue[0]);
   let badge = $derived(ownBadge(status.sync, status.behindMs));
@@ -17,6 +27,20 @@
   let warning = $derived(status.warnings.find((w) => w.songsAhead === 0));
   const cover = currentCover(() => status);
   const playback = livePosition(() => status);
+
+  // A song coming up from the queue brings its cover along: the old one
+  // stays until it lands.
+  let art = $state<HTMLElement>();
+  let landing = 0;
+  let playing: string | undefined;
+  $effect.pre(() => {
+    const id = current?.entryId;
+    if (id === playing) return;
+    const takeOff = id && playing ? prepareFlight(id) : null;
+    playing = id;
+    landing = takeOff ? FLIGHT_MS : 0;
+    if (takeOff) void tick().then(() => art && takeOff(art));
+  });
 
   let repeating = $derived(status.repeat === "one");
   async function toggleRepeat() {
@@ -52,118 +76,132 @@
 </script>
 
 <section class="now">
-  <div class="art">
-    <Cover url={cover.url} iconSize={22} animate />
+  <div class="art" class:paused={current && !status.playback.isPlaying} bind:this={art}>
+    <Cover url={cover.url} iconSize={28} animate size={460} hold={() => landing} />
     {#if current && !status.playback.isPlaying}
-      <span class="paused-mark" transition:fade={{ duration: 120 }}><Icon name="pause" size={24} label="Paused" /></span>
+      <span class="paused-mark" transition:fade={{ duration: 160 }}><Icon name="pause" size={24} label="Paused" /></span>
     {/if}
   </div>
   <div class="meta">
-    {#if current}
-      {#key current.entryId}
-        <p class="title" in:fade={{ duration: 220 }}><Marquee>{current.track.title}</Marquee></p>
-        <p class="artist" in:fade={{ duration: 220, delay: 40 }}>
-          <Marquee>{current.track.artists.join(", ")}</Marquee>
-        </p>
-      {/key}
-    {:else}
-      <p class="title">Nothing queued</p>
-    {/if}
+    {#key current?.entryId}
+      <div class="song" in:roll out:roll={{ quick: true }}>
+        {#if current}
+          <p class="title"><Marquee>{current.track.title}</Marquee></p>
+          <p class="artist"><Marquee>{current.track.artists.join(", ")}</Marquee></p>
+        {:else}
+          <p class="title">Nothing queued</p>
+        {/if}
+      </div>
+    {/key}
   </div>
-  <!-- Guests who can't change it see it only while it's on. -->
   {#if current}
-    {#if app.canControl || repeating}
-    <button
-      class="icon-btn repeat"
-      class:on={repeating}
-      aria-pressed={repeating}
-      disabled={!app.canControl}
-      title={app.lockedReason ?? "Repeat"}
-      onclick={toggleRepeat}
-    >
-      <Icon name="repeat" size={15} label="Repeat" />
-      {#if repeating}<span class="one" aria-hidden="true">1</span>{/if}
-    </button>
-    {/if}
-    {#if app.autoplayCounts}
-      <button
-        class="icon-btn autoplay"
-        class:on={status.autoplay}
-        aria-pressed={status.autoplay}
-        title="Autoplay"
-        onclick={toggleAutoplay}
-      >
-        <Icon name="autoplay" size={15} label="Autoplay" />
-      </button>
-    {/if}
+    <div class="timeline" class:paused={!status.playback.isPlaying}>
+      <span class="time">{formatTime(playback.position)}</span>
+      <div class="progress" aria-hidden="true" use:playback.bar>
+        <div class="bar" class:jumping={playback.jumping} style:transform="scaleX({playback.fraction})"></div>
+      </div>
+      <span class="time">{playback.duration ? formatTime(playback.duration) : "–:––"}</span>
+    </div>
   {/if}
 </section>
-
-{#if current}
-  <div class="timeline" class:paused={!status.playback.isPlaying}>
-    <span class="time">{formatTime(playback.position)}</span>
-    <div class="progress" aria-hidden="true" use:playback.bar>
-      <div class="bar" style:transform="scaleX({playback.fraction})"></div>
-    </div>
-    <span class="time">{playback.duration ? formatTime(playback.duration) : "–:––"}</span>
-  </div>
-{/if}
 
 <!-- Being in sync shows next to "you" in the listeners; this space is for
      anything else. -->
 <div class="announce" role="status">
 {#if showsOwnBadge(status)}
-  <div class="badge {badge.tone}">
-    {#if badge.busy}<span class="spinner"></span>{:else}<Icon name={badge.icon} size={14} />{/if}
-    <span>{badge.text}</span>
-    {#if hint}<span class="hint">{hint}</span>{/if}
+  <div class="opening" transition:fold>
+    <div class="badge {badge.tone}">
+      <Swap value={badge.text}>
+        {#if badge.busy}<span class="spinner"></span>{:else}<Icon name={badge.icon} size={14} />{/if}
+        <span>{badge.text}</span>
+      </Swap>
+      {#if hint}<span class="hint" transition:fold>{hint}</span>{/if}
+    </div>
   </div>
 {/if}
 </div>
 
 {#if warning && warning.missingFor.length}
-  <p class="warning">
-    <Icon name="alert" size={13} />
-    <span class="who">{warning.missingFor.join(", ")} can't play this song</span>
-    {#if !app.autoRemove && app.canControl}
-      <button
-        class="skip"
-        onclick={skip}
-        aria-busy={skipping}
-        disabled={skipping}
-      >
-        <Icon name="skip" size={12} /> Skip
-      </button>
-    {/if}
-  </p>
+  <div class="opening" transition:fold>
+    <p class="warning">
+      <Icon name="alert" size={13} />
+      <span class="who">{warning.missingFor.join(", ")} can't play this song</span>
+      {#if !app.autoRemove && app.canControl}
+        <button
+          class="skip"
+          onclick={skip}
+          aria-busy={skipping}
+          disabled={skipping}
+        >
+          <Icon name="skip" size={12} /> Skip
+        </button>
+      {/if}
+    </p>
+  </div>
 {/if}
+
+<!-- Guests who can't change repeat see it only while it's on. -->
+<div class="controls">
+  {@render action()}
+  {#if current && (app.canControl || repeating)}
+    <button
+      class="icon-btn toggle repeat"
+      aria-pressed={repeating}
+      disabled={!app.canControl}
+      title={app.lockedReason ?? "Repeat"}
+      onclick={toggleRepeat}
+    >
+      <Icon name="repeat" size={16} label="Repeat" />
+      <span class="one" class:on={repeating} aria-hidden="true">1</span>
+    </button>
+  {/if}
+  {#if current && app.autoplayCounts}
+    <button class="icon-btn toggle" aria-pressed={status.autoplay} title="Autoplay" onclick={toggleAutoplay}>
+      <Icon name="autoplay" size={16} label="Autoplay" />
+    </button>
+  {/if}
+</div>
 
 <style>
   /* Laid out in the session view's column: never squeezed by the lists. */
   .now,
-  .timeline,
   .announce,
-  p.warning {
+  .opening,
+  .controls {
     flex: none;
   }
 
+  /* Narrow: a small cover, with the title and the timeline beside it. Wide
+     (the session view puts this in its own column): the cover across the
+     column, the rest below. */
   .now {
-    display: flex;
-    align-items: center;
-    gap: 12px;
+    display: grid;
+    grid-template-columns: 96px minmax(0, 1fr);
+    grid-template-rows: 1fr auto;
+    column-gap: 16px;
+    row-gap: 8px;
   }
 
   .art {
     position: relative;
+    grid-row: 1 / -1;
     display: grid;
     place-items: center;
-    flex: none;
-    width: 56px;
-    height: 56px;
+    width: 100%;
+    aspect-ratio: 1;
     overflow: hidden;
-    border-radius: var(--radius);
+    border-radius: 14px;
     background: var(--surface-2);
     color: var(--text-3);
+    box-shadow: 0 14px 34px rgb(0 0 0 / 0.22);
+    transition:
+      transform 420ms var(--ease-travel),
+      box-shadow 420ms var(--ease-travel);
+  }
+  /* Paused: the cover steps back. */
+  .art.paused {
+    transform: scale(0.95);
+    box-shadow: 0 6px 16px rgb(0 0 0 / 0.18);
   }
   .art :global(img) {
     position: absolute;
@@ -171,6 +209,22 @@
     width: 100%;
     height: 100%;
     object-fit: cover;
+  }
+
+  @container page (min-width: 640px) {
+    .now {
+      grid-template-columns: minmax(0, 1fr);
+      grid-template-rows: none;
+      row-gap: 14px;
+    }
+    .art {
+      grid-row: auto;
+      margin-bottom: 4px;
+      border-radius: 18px;
+    }
+    .title {
+      font-size: clamp(18px, 2.1cqi, 25px);
+    }
   }
 
   .paused-mark {
@@ -186,49 +240,66 @@
 
   .meta {
     min-width: 0;
-    flex: 1;
     display: grid;
+    align-items: end;
+  }
+  .song {
+    grid-area: 1 / 1;
+    min-width: 0;
+    line-height: 1.3;
+  }
+  .song p {
+    margin: 0;
+  }
+  .artist {
+    margin-top: 2px;
+    color: var(--art);
+    font-weight: 500;
   }
 
-  .repeat,
-  .autoplay {
-    position: relative;
+  .controls {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    margin-top: 14px;
+  }
+  .toggle {
     flex: none;
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius);
     color: var(--text-3);
   }
-  .repeat.on,
-  .autoplay.on {
+  .toggle[aria-pressed="true"] {
     color: var(--accent);
   }
-  .repeat:disabled {
+  .toggle:disabled {
     cursor: default;
   }
-  /* Its "1" says it's on. */
-  .repeat.on::after {
+  /* "1": the one song repeats. It says it's on, so no dot. */
+  .repeat::after {
     content: none;
   }
-  /* "1": the one song repeats. */
-  .repeat .one {
+  .one {
     position: absolute;
-    right: 3px;
-    bottom: 2px;
+    right: 5px;
+    bottom: 4px;
     font-size: 8.5px;
     font-weight: 700;
     line-height: 1;
+    opacity: 0;
+    transform: scale(0.4);
+    transition:
+      opacity var(--fast),
+      transform var(--base) var(--ease-spring);
   }
-  .meta p {
-    grid-area: 1 / 1;
-    margin: 0;
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
-  }
-  .meta .artist {
-    grid-area: 2 / 1;
-    color: var(--text-2);
+  .one.on {
+    opacity: 1;
+    transform: none;
   }
   .title {
-    font-size: 14.5px;
+    font-family: var(--font-display);
+    font-size: 17px;
     font-weight: 600;
   }
 
@@ -236,9 +307,8 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    margin-top: 12px;
     color: var(--text-3);
-    font-size: 11px;
+    font-size: 11.5px;
     font-variant-numeric: tabular-nums;
   }
   .time {
@@ -250,9 +320,9 @@
   }
   .progress {
     flex: 1;
-    height: 4px;
+    height: 5px;
     overflow: hidden;
-    border-radius: 2px;
+    border-radius: 3px;
     background: var(--surface-3);
   }
   /* Full width, scaled from the left: a scale is drawn at fractions of a
@@ -261,10 +331,16 @@
      clipping edge shapes it. */
   .bar {
     height: 100%;
-    background: var(--accent);
+    background: var(--text);
     transform-origin: left;
     will-change: transform;
     transition: background var(--base);
+  }
+  /* Only while jumping to a new place: normally it moves a pixel at a time. */
+  .bar.jumping {
+    transition:
+      transform 320ms var(--ease-travel),
+      background var(--base);
   }
   .timeline.paused .bar {
     background: var(--text-3);
@@ -272,17 +348,25 @@
 
   .badge {
     display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 6px;
-    margin-top: 10px;
-    padding: 6px 10px;
-    border-radius: var(--radius);
-    font-size: 12px;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    padding: 8px 12px;
+    border-radius: 12px;
+    font-size: 12.5px;
     font-weight: 600;
+    transition:
+      background var(--base),
+      color var(--base);
+  }
+  .badge :global(.swap) {
+    gap: 6px;
+  }
+  /* The room above is inside, so it opens and closes with the message. */
+  .opening {
+    padding-top: 12px;
   }
   .badge .hint {
-    flex-basis: 100%;
     font-weight: 400;
     color: var(--text-2);
   }
@@ -317,7 +401,7 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    margin: 8px 0 0;
+    margin: 0;
     font-size: 12px;
   }
   .who {

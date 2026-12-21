@@ -1,96 +1,103 @@
-/* Design tokens. Every colour goes through a variable so more themes only
-   need another block like `:root` below. Text colours keep 4.5:1 (WCAG AA)
-   on the backgrounds they're used on, with every accent in lib/theme.ts;
-   --text-3 only on --bg and --surface-1. */
+/* Design tokens: the "Apple, refined" direction (DESIGN.md). Clean
+   neutrals, one violet accent, big soft radii. Text colours keep 4.5:1
+   (WCAG AA) on the backgrounds they're used on, with every accent in
+   lib/theme.ts; --text-3 only on --bg and --surface-1. */
+
+/* Bundled (OFL), so nothing loads from the web: Fredoka for headings and
+   names with character, Nunito, also rounded, for reading. */
+@import "@fontsource-variable/fredoka";
+@import "@fontsource-variable/nunito";
+
 :root {
   color-scheme: dark;
 
-  /* Neutral greys; the --bg, --surface and --border tokens below are these
-     with a little of the accent mixed in. */
-  --base-bg: #111215;
-  --base-1: #18191d;
-  --base-2: #1f2126;
-  --base-3: #282a30;
-  --base-border: rgb(255 255 255 / 0.07);
-  --base-border-strong: rgb(255 255 255 / 0.13);
+  --bg: #141416;
+  --surface-1: #1c1c1f;
+  --surface-2: #26262a;
+  --surface-3: #313136;
+  --border: rgb(255 255 255 / 0.08);
+  --border-strong: rgb(255 255 255 / 0.14);
   /* Edges needed to see a control at all: 3:1 on the backgrounds. */
-  --border-field: #6a6e78;
+  --border-field: #6c6c73;
+  /* The top bar: the page shows through, blurred. */
+  --bar: rgb(20 20 22 / 0.82);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.3), 0 8px 24px rgb(0 0 0 / 0.25);
 
-  --text: #e9eaee;
-  --text-2: #a4a8b2;
-  --text-3: #868a94;
+  --text: #f5f5f7;
+  --text-2: #a8a8ae;
+  --text-3: #8e8e94;
 
-  --accent: #8491ff;
-  --accent-strong: #5a66ef;
-  --accent-tint: rgb(132 145 255 / 0.14);
+  --accent: #a194ff;
+  --accent-strong: #6e5ff0;
+  --accent-tint: rgb(161 148 255 / 0.15);
   --on-accent: #ffffff;
+  /* The artist's name: a colour from the cover world, not the accent. */
+  --art: #f08ab5;
 
   /* "Catching up": never the accent, which Match can make green or red. */
   --busy: #62b5e8;
   --busy-tint: rgb(98 181 232 / 0.13);
-  --success: #53c98f;
-  --success-tint: rgb(83 201 143 / 0.13);
+  --success: #4fd08f;
+  --success-tint: rgb(79 208 143 / 0.13);
   --warning: #e6b34f;
   --warning-tint: rgb(230 179 79 / 0.13);
-  --danger: #fc7f7e;
-  --danger-tint: rgb(252 127 126 / 0.13);
+  --danger: #ff7f7e;
+  --danger-tint: rgb(255 127 126 / 0.13);
 
-  --radius-sm: 6px;
-  --radius: 9px;
-  --radius-lg: 13px;
+  --radius-sm: 8px;
+  --radius: 11px;
+  --radius-lg: 18px;
 
-  --font: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font: "Nunito Variable", "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Fredoka Variable", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
 
+  /* Motion (DESIGN.md; the same curves are in lib/motion.ts): answers to a
+     press, things arriving, things going from place to place, and a little
+     overshoot for small marks only. */
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-arrive: cubic-bezier(0.25, 0.8, 0.25, 1);
+  --ease-travel: cubic-bezier(0.45, 0, 0.1, 1);
   --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
   --fast: 120ms;
   --base: 200ms;
-  --slow: 320ms;
-
-  /* Colour without being colourful: every grey takes a little of the
-     accent (the music app's colour with the Match theme), so the whole
-     window carries its hue while still reading as neutral. Defined once
-     here; light mode swaps only the --base-* greys underneath. */
-  --bg: color-mix(in oklab, var(--accent) 3%, var(--base-bg));
-  --surface-1: color-mix(in oklab, var(--accent) 5%, var(--base-1));
-  --surface-2: color-mix(in oklab, var(--accent) 7%, var(--base-2));
-  --surface-3: color-mix(in oklab, var(--accent) 9%, var(--base-3));
-  --border: color-mix(in oklab, var(--accent) 22%, var(--base-border));
-  --border-strong: color-mix(in oklab, var(--accent) 22%, var(--base-border-strong));
+  --move: 280ms;
 }
 
 /* Light mode, when Windows uses it (data-mode is set in App.svelte; Linux
-   always stays dark). Same roles as above, tuned for a light background:
-   darker accent and status colours so text in them stays readable. */
+   always stays dark). Same roles, tuned for a light background: darker
+   accent and status colours so text in them stays readable. */
 :root[data-mode="light"] {
   color-scheme: light;
 
-  --base-bg: #f4f4f6;
-  --base-1: #ffffff;
-  --base-2: #ebebef;
-  --base-3: #dfe0e6;
-  --base-border: rgb(0 0 0 / 0.08);
-  --base-border-strong: rgb(0 0 0 / 0.14);
-  --border-field: #83868f;
+  --bg: #fbfbfd;
+  --surface-1: #ffffff;
+  --surface-2: #f1f1f5;
+  --surface-3: #e5e5ea;
+  --border: rgb(0 0 0 / 0.09);
+  --border-strong: rgb(0 0 0 / 0.15);
+  --border-field: #85858c;
+  --bar: rgb(251 251 253 / 0.85);
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.05), 0 8px 24px rgb(0 0 0 / 0.07);
 
-  --text: #17181c;
-  --text-2: #4f525b;
-  --text-3: #666973;
+  --text: #1d1d1f;
+  --text-2: #5c5c62;
+  --text-3: #6e6e73;
 
-  --accent: #464dd5;
-  --accent-strong: #4f5be4;
-  --accent-tint: rgb(70 77 213 / 0.11);
+  --accent: #5a4ae0;
+  --accent-strong: #5f4fe6;
+  --accent-tint: rgb(95 79 230 / 0.1);
   --on-accent: #ffffff;
+  --art: #b2346c;
 
   --busy: #006296;
-  --busy-tint: rgb(0 98 150 / 0.11);
+  --busy-tint: rgb(0 98 150 / 0.1);
   --success: #016b3e;
-  --success-tint: rgb(1 107 62 / 0.11);
+  --success-tint: rgb(1 107 62 / 0.1);
   --warning: #7a4800;
   --warning-tint: rgb(196 125 20 / 0.13);
-  --danger: #a80318;
-  --danger-tint: rgb(168 3 24 / 0.1);
+  --danger: #b3122a;
+  --danger-tint: rgb(179 18 42 / 0.08);
 }
 
 *,
@@ -105,7 +112,7 @@ body {
   height: 100%;
   background: var(--bg);
   color: var(--text);
-  font: 13px/1.45 var(--font);
+  font: 500 14px/1.45 var(--font);
   -webkit-font-smoothing: antialiased;
   user-select: none;
   overflow: hidden;
@@ -113,6 +120,10 @@ body {
 
 #app {
   height: 100%;
+}
+
+::selection {
+  background: var(--accent-tint);
 }
 
 button,
@@ -130,21 +141,22 @@ button {
   outline-offset: 2px;
 }
 
-/* Buttons: secondary by default, `.primary` for the one main action. */
+/* Buttons: soft fills; `.primary` for the one main action. */
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 14px;
-  border: 1px solid var(--border-strong);
+  gap: 7px;
+  height: 36px;
+  padding: 0 16px;
+  border: 0;
   border-radius: var(--radius);
   background: var(--surface-2);
   font-weight: 600;
+  white-space: nowrap;
   transition:
     background var(--fast),
-    border-color var(--fast),
+    color var(--fast),
     transform var(--fast) var(--ease-out),
     opacity var(--fast);
 }
@@ -156,18 +168,16 @@ button {
 }
 .btn.primary {
   background: var(--accent-strong);
-  border-color: transparent;
   color: var(--on-accent);
 }
 .btn.primary:hover {
-  background: color-mix(in oklab, var(--accent-strong) 90%, #000);
+  background: color-mix(in oklab, var(--accent-strong) 88%, #000);
 }
 .btn.danger {
   color: var(--danger);
 }
 .btn.ghost {
   background: transparent;
-  border-color: transparent;
 }
 .btn.ghost:hover {
   background: var(--surface-2);
@@ -175,17 +185,34 @@ button {
 .btn.wide {
   width: 100%;
 }
+.btn.small {
+  height: 30px;
+  padding: 0 11px;
+  font-size: 12.5px;
+  border-radius: var(--radius-sm);
+}
 .btn[aria-busy="true"] {
   opacity: 0.7;
   cursor: progress;
+}
+.btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+
+/* A white rounded group on the page, Apple-style. */
+.card {
+  border-radius: var(--radius-lg);
+  background: var(--surface-1);
+  box-shadow: 0 0 0 1px var(--border), var(--shadow);
 }
 
 .icon-btn {
   position: relative;
   display: inline-grid;
   place-items: center;
-  width: 28px;
-  height: 28px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   border-radius: var(--radius-sm);
@@ -193,7 +220,11 @@ button {
   color: var(--text-2);
   transition:
     background var(--fast),
-    color var(--fast);
+    color var(--fast),
+    transform var(--fast) var(--ease-out);
+}
+.icon-btn:active:not(:disabled) {
+  transform: scale(0.92);
 }
 .icon-btn:hover {
   background: var(--surface-2);
@@ -203,7 +234,7 @@ button {
 .icon-btn[aria-pressed="true"] {
   color: var(--accent);
 }
-.icon-btn[aria-pressed="true"]::after {
+.icon-btn[aria-pressed]::after {
   content: "";
   position: absolute;
   bottom: 1px;
@@ -212,18 +243,25 @@ button {
   height: 4px;
   border-radius: 50%;
   background: currentColor;
+  transform: scale(0);
+  transition: transform var(--base) var(--ease-spring);
+}
+.icon-btn[aria-pressed="true"]::after {
+  transform: none;
 }
 
 .field {
   width: 100%;
-  height: 34px;
+  height: 38px;
   padding: 0 11px;
   border: 1px solid var(--border-field);
   border-radius: var(--radius);
   background: var(--surface-1);
   outline: none;
   user-select: text;
-  transition: border-color var(--fast);
+  transition:
+    border-color var(--fast),
+    box-shadow var(--fast);
 }
 .field:focus {
   border-color: var(--accent);
@@ -240,11 +278,29 @@ button {
   font-size: 12px;
 }
 
+h1,
+h2,
+h3,
+.btn {
+  font-family: var(--font-display);
+}
+
 .section-title {
-  margin: 0 0 6px;
-  color: var(--text-3);
-  font-size: 11.5px;
+  margin: 0 0 8px;
+  color: var(--text-2);
+  font-size: 12.5px;
   font-weight: 600;
+}
+
+/* A heading of the page's own: big, tight. */
+.display {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(24px, 4.4cqi, 44px);
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  line-height: 1.08;
+  text-wrap: balance;
 }
 
 .error-text {
@@ -288,6 +344,18 @@ button {
   --fade-bottom: 32px;
 }
 
+/* A new screen's parts arrive one after another in reading order (--i, from
+   0), up from below, or down from above when going back (--from, App.svelte). */
+.arrive {
+  animation: arrive 460ms calc(20ms + var(--i, 0) * 45ms) var(--ease-arrive) backwards;
+}
+@keyframes arrive {
+  from {
+    opacity: 0;
+    transform: translateY(var(--from, 10px));
+  }
+}
+
 /* For screen readers only. */
 .sr-only {
   position: absolute;
@@ -320,32 +388,60 @@ button {
     animation-duration: 0.01ms !important;
     transition-duration: 0.01ms !important;
   }
+  .arrive {
+    animation: none;
+  }
 }
 
-/* Settings controls: dividers, switches and segmented choices,
+/* Settings controls: groups of rows, switches and segmented choices,
    shared by the settings pages. */
-.divider {
-  height: 1px;
-  margin: 18px 0 14px;
-  background: var(--border);
+.settings-page {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  height: 100%;
+  /* A 560 px column in the middle of the window; the whole width scrolls. */
+  padding: 18px max(16px, calc(50% - 280px)) 28px;
+}
+.settings-page > * {
+  flex: none;
 }
 
-.switch-row + .switch-row {
-  margin-top: 12px;
+.group {
+  overflow: hidden;
+  border-radius: 14px;
+  background: var(--surface-1);
+  box-shadow: 0 0 0 1px var(--border);
 }
+.group > * + *,
+.group > * + .switch-row {
+  border-top: 1px solid var(--border);
+}
+.group :focus-visible {
+  outline-offset: -3px;
+}
+
 .switch-row {
   display: flex;
   align-items: center;
   gap: 12px;
   width: 100%;
-  min-height: 24px;
-  padding: 0;
+  min-height: 46px;
+  padding: 9px 14px;
   border: 0;
   background: none;
   text-align: left;
+  transition: background var(--fast);
+}
+button.switch-row:hover:not(:disabled) {
+  background: var(--surface-2);
 }
 .switch-row > .switch-label,
 .switch-row > .switch-text {
+  flex: 1;
+  min-width: 0;
+}
+.switch-text {
   flex: 1;
 }
 .switch-text {
@@ -394,17 +490,42 @@ button {
   background: var(--on-accent);
 }
 
+/* The fill behind the chosen one slides: --at is its place, --of how many. */
 .segmented {
+  --of: 2;
+  --at: 0;
+  position: relative;
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: 1fr;
-  gap: 2px;
-  padding: 2px;
-  border: 1px solid var(--border-strong);
+  padding: 3px;
   border-radius: var(--radius);
   background: var(--surface-1);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+.segmented:has(> :nth-child(3)) {
+  --of: 3;
+}
+.segmented:has(> :nth-child(2)[aria-checked="true"]) {
+  --at: 1;
+}
+.segmented:has(> :nth-child(3)[aria-checked="true"]) {
+  --at: 2;
+}
+.segmented::before {
+  content: "";
+  position: absolute;
+  inset: 3px auto 3px 3px;
+  width: calc((100% - 6px) / var(--of));
+  border-radius: var(--radius-sm);
+  background: var(--accent-tint);
+  transform: translateX(calc(var(--at) * 100%));
+  transition:
+    transform var(--move) var(--ease-travel),
+    background var(--base);
 }
 .segmented button {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -421,14 +542,11 @@ button {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition:
-    background var(--fast),
-    color var(--fast);
+  transition: color var(--base);
 }
 .segmented button:hover {
   color: var(--text);
 }
 .segmented button[aria-checked="true"] {
-  background: var(--accent-tint);
   color: var(--accent);
 }

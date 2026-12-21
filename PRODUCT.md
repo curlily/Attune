@@ -28,7 +28,7 @@ Attune works across services (TIDAL, Spotify, YouTube Music, Apple Music) by fol
 
 - **Getting in:** connect a music app, then create a session or join one with a four-letter code or an `attune://join/CODE` link. Discord's optional Listen along button leads to the download page with the code.
 - **During a session:** people use their music app. Attune's tray icon shows the sync state, and the overlay names events over games ("Paused by Lily", "Stepped out: ad").
-- **The window:** now playing, queue, listeners, step out or resync, leave. Today it is 380 px wide and shrinks in stages to a mini view. The size and shape may change if that makes a better design or feel.
+- **The window:** now playing, queue, listeners, step out or resync, leave. Freely resizable (360×560 by default, 360×440 at the least); the layout follows the window's size, and a session folds to a one-row tiny view on demand or when made shorter than 190 px. See DESIGN.md.
 - **The site:** explains Attune, offers the Windows installer, and handles join links.
 
 ## Capabilities and Constraints

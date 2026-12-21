@@ -14,18 +14,16 @@
       {
         "label": "main",
         "title": "Attune",
-        "width": 380,
-        "height": 640,
-        "minWidth": 380,
-        "maxWidth": 380,
+        "width": 360,
+        "height": 560,
+        "minWidth": 360,
         "minHeight": 96,
-        "maxHeight": 640,
-        "backgroundColor": "#111215",
+        "backgroundColor": "#141416",
         "decorations": false,
         "visible": false,
         "skipTaskbar": false,
         "shadow": true,
-        "resizable": false,
+        "resizable": true,
         "center": true
       }
     ],

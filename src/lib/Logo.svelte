@@ -4,6 +4,7 @@
   // With `animated` it lives in a small loop for its pose (the header shows
   // the session's state so); with Windows' animation effects off it holds
   // the still pose.
+  import { untrack } from "svelte";
   import { prefersReducedMotion } from "svelte/motion";
   import { catMarkup, viewBox, type Pose } from "./cat";
 
@@ -12,11 +13,17 @@
     background = true,
     pose = "rest",
     animated = false,
+    boop = 0,
+    drag = true,
   }: {
     size?: number;
     background?: boolean;
     pose?: Pose;
     animated?: boolean;
+    /** Bump it to play the boop: a squash, a hop, ears flicking, a smile. */
+    boop?: number;
+    /** Dragging it moves the window (not when it's a button). */
+    drag?: boolean;
   } = $props();
 
   const id = $props.id();
@@ -25,24 +32,62 @@
   let box = $derived(viewBox(background ? TILE_MARGIN : 0));
   let tile = $derived(box.split(" ").map(Number));
   let live = $derived(animated && !prefersReducedMotion.current);
+
+  // Two names for the same boop, swapped each time, so a click during one
+  // starts it over. It clears when done, letting the pose's loop go on.
+  const BOOP_MS = 900;
+  let booping = $state<"a" | "b" | null>(null);
+  let lastBoop = 0;
+  $effect(() => {
+    if (boop === lastBoop) return;
+    lastBoop = boop;
+    if (prefersReducedMotion.current) return;
+    // Untracked: setting it mustn't re-run this and cancel the timer.
+    booping = untrack(() => booping) === "a" ? "b" : "a";
+    const timer = setTimeout(() => (booping = null), BOOP_MS);
+    return () => clearTimeout(timer);
+  });
+
+  // The smile moves in the pose's own loop, at the same point in it: a
+  // still head swapped for a breathing one would jump by a pixel.
+  let svg = $state<SVGSVGElement>();
+  $effect(() => {
+    if (!booping) return;
+    const loop = (head: string) => svg?.querySelector(`${head} .cat`)?.getAnimations()[0];
+    const [face, smile] = [loop(".pose"), loop(".smile")];
+    if (face && smile) smile.startTime = face.startTime;
+  });
 </script>
 
 <svg
+  bind:this={svg}
   width={size}
   height={size}
   viewBox={box}
   class:live
+  class:boop-a={booping === "a"}
+  class:boop-b={booping === "b"}
   data-pose={pose}
   style:color={background ? "#fff" : undefined}
   aria-hidden="true"
-  data-tauri-drag-region
+  data-tauri-drag-region={drag ? "" : undefined}
 >
   {#if background}
     <rect x={tile[0]} y={tile[1]} width={tile[2]} height={tile[3]} rx={tile[2] * 0.27} fill="#1a1b23" />
   {/if}
-  {#key pose}
-    <g class="pose">{@html catMarkup(pose, `cat-${id}`)}</g>
-  {/key}
+  <!-- The boop hops this whole group, so the pose's own loop carries on
+       inside it and nothing snaps when a boop starts or ends. -->
+  <g class="hopper">
+    <g class="face">
+      {#key pose}
+        <g class="pose">{@html catMarkup(pose, `cat-${id}`)}</g>
+      {/key}
+    </g>
+    <!-- The smile a boop shows in place of any other face. -->
+    {#if booping && pose !== "happy"}
+      <g class="smile">{@html catMarkup("happy", `smile-${id}`)}</g>
+    {/if}
+  </g>
 </svg>
 
 <style>
@@ -57,6 +102,10 @@
      begins or stops. Moves ease with a little overshoot, so they land
      springy rather than mechanical. Lengths are the drawing's units: the
      head is 88 wide, 22 px in the header, so 4 units make a pixel. */
+  svg :global(:is(.hopper, .pose, .smile, .cat)) {
+    transform-box: view-box;
+    transform-origin: 50px 89px;
+  }
   .live :global(:is(.pose, .cat, .z1, .z2)) {
     transform-box: view-box;
     transform-origin: 50px 89px;
@@ -221,6 +270,154 @@
     80% {
       transform: rotate(-0.6deg);
       animation-timing-function: ease-in-out;
+    }
+  }
+
+  /* The boop. Listed after the loops so it wins while it plays. The faces
+     swap at once, at the deepest squash, where the motion hides the cut: a
+     fade would show two half-clear heads (and two sets of ears) at once. */
+  .boop-a .hopper {
+    animation: boop-hop-a 900ms;
+  }
+  .boop-b .hopper {
+    animation: boop-hop-b 900ms;
+  }
+  .boop-a :global(:is(.ear-l, .ear-r)) {
+    animation: boop-ears-a 900ms;
+  }
+  .boop-b :global(:is(.ear-l, .ear-r)) {
+    animation: boop-ears-b 900ms;
+  }
+  .boop-a:not([data-pose="happy"]) .face {
+    animation: boop-hide-a 900ms both;
+  }
+  .boop-b:not([data-pose="happy"]) .face {
+    animation: boop-hide-b 900ms both;
+  }
+  .boop-a :global(.smile) {
+    animation: boop-show-a 900ms both;
+  }
+  .boop-b :global(.smile) {
+    animation: boop-show-b 900ms both;
+  }
+  @keyframes boop-hop-a {
+    0%,
+    100% {
+      transform: none;
+    }
+    12% {
+      transform: scale(1.12, 0.86);
+      animation-timing-function: cubic-bezier(0.3, 0, 0.3, 1);
+    }
+    34% {
+      transform: translateY(-18px) scale(0.94, 1.08) rotate(-5deg);
+      animation-timing-function: cubic-bezier(0.5, 0, 0.7, 0.6);
+    }
+    52% {
+      transform: scale(1.08, 0.92);
+      animation-timing-function: cubic-bezier(0.3, 0, 0.3, 1.5);
+    }
+    68% {
+      transform: scale(0.98, 1.03) rotate(2deg);
+    }
+    84% {
+      transform: rotate(-1deg);
+    }
+  }
+  @keyframes boop-hop-b {
+    0%,
+    100% {
+      transform: none;
+    }
+    12% {
+      transform: scale(1.12, 0.86);
+      animation-timing-function: cubic-bezier(0.3, 0, 0.3, 1);
+    }
+    34% {
+      transform: translateY(-18px) scale(0.94, 1.08) rotate(-5deg);
+      animation-timing-function: cubic-bezier(0.5, 0, 0.7, 0.6);
+    }
+    52% {
+      transform: scale(1.08, 0.92);
+      animation-timing-function: cubic-bezier(0.3, 0, 0.3, 1.5);
+    }
+    68% {
+      transform: scale(0.98, 1.03) rotate(2deg);
+    }
+    84% {
+      transform: rotate(-1deg);
+    }
+  }
+  @keyframes boop-ears-a {
+    0%,
+    14%,
+    50%,
+    100% {
+      d: var(--ear);
+    }
+    30%,
+    64% {
+      d: var(--tilt);
+    }
+  }
+  @keyframes boop-ears-b {
+    0%,
+    14%,
+    50%,
+    100% {
+      d: var(--ear);
+    }
+    30%,
+    64% {
+      d: var(--tilt);
+    }
+  }
+  @keyframes boop-hide-a {
+    0%,
+    84%,
+    100% {
+      opacity: 1;
+      animation-timing-function: step-end;
+    }
+    14% {
+      opacity: 0;
+      animation-timing-function: step-end;
+    }
+  }
+  @keyframes boop-hide-b {
+    0%,
+    84%,
+    100% {
+      opacity: 1;
+      animation-timing-function: step-end;
+    }
+    14% {
+      opacity: 0;
+      animation-timing-function: step-end;
+    }
+  }
+  @keyframes boop-show-a {
+    0%,
+    84%,
+    100% {
+      opacity: 0;
+      animation-timing-function: step-end;
+    }
+    14% {
+      opacity: 1;
+      animation-timing-function: step-end;
+    }
+  }
+  @keyframes boop-show-b {
+    0%,
+    84%,
+    100% {
+      opacity: 0;
+      animation-timing-function: step-end;
+    }
+    14% {
+      opacity: 1;
+      animation-timing-function: step-end;
     }
   }
 </style>

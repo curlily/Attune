@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { fly, slide } from "./motion";
-  import { cubicOut } from "svelte/easing";
+  import { fly, fold } from "./motion";
   import { app } from "./app.svelte";
   import { updates } from "./updates.svelte";
   import Icon from "./Icon.svelte";
@@ -19,7 +18,7 @@
     class="offer"
     role="region"
     aria-label="Update available"
-    in:fly={{ y: -12, duration: 240, easing: cubicOut }}
+    in:fly={{ y: -14, duration: 320 }}
     out:fly={{ y: -12, duration: 160 }}
   >
     <div class="head">
@@ -36,7 +35,7 @@
         <span class="chevron" class:open={showNotes}><Icon name="chevron" size={12} /></span>
       </button>
       {#if showNotes}
-        <p class="notes scroll" transition:slide={{ duration: 160 }}>{info.notes}</p>
+        <p class="notes scroll" transition:fold>{info.notes}</p>
       {/if}
     {/if}
 
@@ -59,7 +58,7 @@
       </p>
     {:else}
       {#if updates.error}
-        <p class="error-text" role="alert" transition:slide={{ duration: 160 }}>{updates.error}</p>
+        <p class="error-text" role="alert" transition:fold>{updates.error}</p>
       {/if}
       <div class="actions">
         <button class="btn primary" onclick={() => updates.install()}>
@@ -76,18 +75,24 @@
 <style>
   .offer {
     position: fixed;
-    top: 52px;
+    top: 60px;
     left: 10px;
     right: 10px;
     z-index: 9;
     display: flex;
     flex-direction: column;
     gap: 8px;
-    padding: 10px 8px 10px 12px;
+    max-width: 560px;
+    margin: 0 auto;
+    padding: 12px 10px 10px 14px;
     border: 1px solid color-mix(in oklab, var(--accent) 35%, var(--border-strong));
-    border-radius: var(--radius);
+    border-radius: 14px;
     background: var(--surface-3);
     box-shadow: 0 8px 24px rgb(0 0 0 / 0.35);
+  }
+
+  :global([data-mode="light"]) .offer {
+    background: var(--surface-1);
   }
 
   .head {

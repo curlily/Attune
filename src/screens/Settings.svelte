@@ -1,10 +1,11 @@
 <script lang="ts">
   import { fadeOverflow, radioKeys } from "../lib/actions";
-  import { slide } from "../lib/motion";
+  import { fade, fold } from "../lib/motion";
   import { api, errorText } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import Icon from "../lib/Icon.svelte";
   import ProviderLogo from "../lib/ProviderLogo.svelte";
+  import Swap from "../lib/Swap.svelte";
   import { updates } from "../lib/updates.svelte";
 
   let name = $state(app.settings?.displayName ?? "");
@@ -173,18 +174,17 @@
   }
 </script>
 
-<div class="settings scroll" use:fadeOverflow>
-  <button class="btn ghost back" onclick={() => (app.showSettings = false)}>
-    <Icon name="back" size={14} /> Back
-  </button>
-
+<div class="settings-page scroll" use:fadeOverflow>
   {#if updates.available}
-    <button class="nav-row update" onclick={() => updates.show()}>
-      <span class="switch-text"><span class="switch-label">Attune {updates.available.version} is available</span></span>
-      <span class="nav-arrow"><Icon name="chevron" size={14} /></span>
-    </button>
+    <div class="group arrive" transition:fold>
+      <button class="switch-row nav-row update" onclick={() => updates.show()}>
+        <span class="switch-label">Attune {updates.available.version} is available</span>
+        <span class="nav-arrow"><Icon name="chevron" size={14} /></span>
+      </button>
+    </div>
   {/if}
 
+  <section class="arrive" style:--i="0">
   <form
     onsubmit={(event) => {
       event.preventDefault();
@@ -193,7 +193,7 @@
   >
     <div class="label-row">
       <label class="label" for="name">Your name</label>
-      <span class="saved" role="status">{#if saved}<Icon name="check" size={12} /> Saved{/if}</span>
+      <span class="saved" role="status">{#if saved}<span transition:fade={{ duration: 160 }}><Icon name="check" size={12} /> Saved</span>{/if}</span>
     </div>
     <input
       id="name"
@@ -206,55 +206,50 @@
       aria-describedby="name-error"
     />
     {#if nameError}
-      <p class="error-text" id="name-error" role="alert" transition:slide={{ duration: 160 }}>{nameError}</p>
+      <p class="error-text" id="name-error" role="alert" transition:fold>{nameError}</p>
     {/if}
     {#if inJam}
       <p class="hint">Others see a new name the next time you join a session.</p>
     {/if}
   </form>
+  {#if error}<p class="error-text" role="alert" transition:fold>{error}</p>{/if}
+  </section>
 
-  {#if error}<p class="error-text" role="alert" transition:slide={{ duration: 160 }}>{error}</p>{/if}
+  <section class="arrive" style:--i="1">
+  <h2 class="section-title">Music app</h2>
+  <div class="group">
+    <div class="switch-row">
+      {#if app.connected}
+        <ProviderLogo provider={app.connected} size={18} />
+        <span class="switch-label">{app.providerName}</span>
+        <button class="btn small" class:confirm={inJam && app.confirmLeave} onclick={disconnect}>
+          <Swap value={`${inJam} ${app.confirmLeave}`}>
+            {!inJam ? "Disconnect" : app.confirmLeave ? "Leave session?" : "Leave and disconnect"}
+          </Swap>
+        </button>
+      {:else}
+        <span class="muted">Not connected</span>
+      {/if}
+    </div>
+  </div>
+  </section>
 
-  <div class="divider"></div>
-
-  <h2 class="section-title">Startup</h2>
-
-  <button
-    class="switch-row"
-    role="switch"
-    aria-checked={autostart === true}
-    disabled={autostart === null}
-    onclick={toggleAutostart}
-  >
-    <span class="switch-label">Start with Windows</span>
-    <span class="switch" class:on={autostart === true}><span></span></span>
-  </button>
-
-  {#if autostart === true}
-    <button
-      class="switch-row"
-      role="switch"
-      aria-checked={app.settings?.startMusicApp === true}
-      onclick={toggleStartMusicApp}
-      transition:slide={{ duration: 160 }}
-    >
-      <span class="switch-text">
-        <span class="switch-label">Start your music app too</span>
-        <span class="switch-hint">
-          {#if lastProviderName}
-            Opens {lastProviderName} and connects to it
-          {:else}
-            Opens the music app you connected last and connects to it
-          {/if}
-        </span>
-      </span>
-      <span class="switch" class:on={app.settings?.startMusicApp === true}><span></span></span>
+  <section class="arrive" style:--i="2">
+  <h2 class="section-title">Theme</h2>
+  <div class="segmented" role="radiogroup" aria-label="Theme" use:radioKeys>
+    <button role="radio" aria-checked={app.theme === "attune"} tabindex={app.theme === "attune" ? 0 : -1} onclick={() => app.setTheme("attune")}>
+      Attune
     </button>
-  {/if}
+    <button role="radio" aria-checked={app.theme === "auto"} tabindex={app.theme === "auto" ? 0 : -1} onclick={() => app.setTheme("auto")}>
+      {#if app.connected}<ProviderLogo provider={app.connected} size={13} />{/if}
+      Match {app.connected ? app.providerName : "music app"}
+    </button>
+  </div>
+  </section>
 
-  <div class="divider"></div>
-
+  <section class="arrive" style:--i="3">
   <h2 class="section-title">Sessions</h2>
+  <div class="group">
   <button
     class="switch-row"
     role="switch"
@@ -285,10 +280,12 @@
     </span>
     <span class="switch" class:on={app.settings?.othersCanControl === true}><span></span></span>
   </button>
+  </div>
+  </section>
 
-  <div class="divider"></div>
-
+  <section class="arrive" style:--i="4">
   <h2 class="section-title">Discord and overlay</h2>
+  <div class="group">
   <button
     class="switch-row"
     role="switch"
@@ -308,6 +305,7 @@
       role="switch"
       aria-checked={app.settings.discordListenAlong === true}
       onclick={toggleListenAlong}
+      transition:fold
     >
       <span class="switch-text">
         <span class="switch-label">Listen along button</span>
@@ -317,7 +315,7 @@
     </button>
   {/if}
 
-  <button id="overlay-row" class="nav-row" onclick={() => (app.settingsPage = "overlay")}>
+  <button id="overlay-row" class="switch-row nav-row" onclick={() => (app.settingsPage = "overlay")}>
     <span class="switch-text">
       <span class="switch-label">Overlay</span>
       <span class="switch-hint">Notifications over games</span>
@@ -325,45 +323,55 @@
     <span class="nav-value">{overlaySummary}</span>
     <span class="nav-arrow"><Icon name="chevron" size={14} /></span>
   </button>
-
-  <div class="divider"></div>
-
-  <h2 class="section-title">Theme</h2>
-  <div class="segmented" role="radiogroup" aria-label="Theme" use:radioKeys>
-    <button role="radio" aria-checked={app.theme === "attune"} tabindex={app.theme === "attune" ? 0 : -1} onclick={() => app.setTheme("attune")}>
-      Attune
-    </button>
-    <button role="radio" aria-checked={app.theme === "auto"} tabindex={app.theme === "auto" ? 0 : -1} onclick={() => app.setTheme("auto")}>
-      {#if app.connected}<ProviderLogo provider={app.connected} size={13} />{/if}
-      Match {app.connected ? app.providerName : "music app"}
-    </button>
   </div>
+  </section>
 
-  <div class="divider"></div>
+  <section class="arrive" style:--i="5">
+  <h2 class="section-title">Startup</h2>
+  <div class="group">
+  <button
+    class="switch-row"
+    role="switch"
+    aria-checked={autostart === true}
+    disabled={autostart === null}
+    onclick={toggleAutostart}
+  >
+    <span class="switch-label">Start with Windows</span>
+    <span class="switch" class:on={autostart === true}><span></span></span>
+  </button>
 
-  <h2 class="section-title">Music app</h2>
-  <div class="app-row">
-    {#if app.connected}
-      <ProviderLogo provider={app.connected} size={16} />
-      <span>{app.providerName}</span>
-      <span class="spacer"></span>
-      <button class="btn small" class:confirm={inJam && app.confirmLeave} onclick={disconnect}>
-        {!inJam ? "Disconnect" : app.confirmLeave ? "Leave session?" : "Leave and disconnect"}
-      </button>
-    {:else}
-      <span class="muted">Not connected</span>
-    {/if}
+  {#if autostart === true}
+    <button
+      class="switch-row"
+      role="switch"
+      aria-checked={app.settings?.startMusicApp === true}
+      onclick={toggleStartMusicApp}
+      transition:fold
+    >
+      <span class="switch-text">
+        <span class="switch-label">Start your music app too</span>
+        <span class="switch-hint">
+          {#if lastProviderName}
+            Opens {lastProviderName} and connects to it
+          {:else}
+            Opens the music app you connected last and connects to it
+          {/if}
+        </span>
+      </span>
+      <span class="switch" class:on={app.settings?.startMusicApp === true}><span></span></span>
+    </button>
+  {/if}
   </div>
+  </section>
 
-  <div class="divider"></div>
-
+  <section class="arrive" style:--i="6">
   <button class="advanced-head" aria-expanded={advancedOpen} onclick={() => (advancedOpen = !advancedOpen)}>
     <span class="section-title">Advanced settings</span>
     <span class="chevron" class:collapsed={!advancedOpen}><Icon name="chevron" size={14} /></span>
   </button>
 
   {#if advancedOpen}
-    <div class="advanced" transition:slide={{ duration: 180 }}>
+    <div class="advanced" transition:fold={{ duration: 340 }}>
       <form onsubmit={saveServer}>
         <label class="label" for="server">Server address</label>
         {#if revealServer}
@@ -392,7 +400,7 @@
         {/if}
         <p class="hint">Change this only if you run your own Attune server.</p>
         {#if serverError}
-          <p class="error-text" role="alert" transition:slide={{ duration: 160 }}>{serverError}</p>
+          <p class="error-text" role="alert" transition:fold>{serverError}</p>
         {/if}
         <button
           class="btn wide"
@@ -400,7 +408,7 @@
           type="submit"
           disabled={!serverChanged && !serverSaved}
         >
-          {#if serverSaved}<Icon name="check" size={14} /> Saved{:else}Save{/if}
+          <Swap value={serverSaved}>{#if serverSaved}<Icon name="check" size={14} /> Saved{:else}Save{/if}</Swap>
         </button>
       </form>
 
@@ -414,11 +422,11 @@
           disabled={updates.checking || updates.installing}
           onclick={checkUpdates}
         >
-          {updates.checking ? "Checking…" : "Check for updates"}
+          <Swap value={updates.checking}>{updates.checking ? "Checking…" : "Check for updates"}</Swap>
         </button>
       </div>
       {#if updateResult}
-        <p class="hint" role="status" transition:slide={{ duration: 160 }}>{updateResult}</p>
+        <p class="hint" role="status" transition:fold>{updateResult}</p>
       {/if}
 
       <h3 class="section-title">Bug reports</h3>
@@ -426,48 +434,33 @@
         <button class="btn small" onclick={saveLog}>Save log</button>
       </div>
       {#if logResult}
-        <p class="hint" role="status" transition:slide={{ duration: 160 }}>{logResult}</p>
+        <p class="hint" role="status" transition:fold>{logResult}</p>
       {/if}
     </div>
   {/if}
+  </section>
+
 </div>
 
 <style>
-  .settings {
-    height: 100%;
-    padding: 8px 14px 14px;
-  }
-
-  .back {
-    margin: 0 0 8px -8px;
-    height: 28px;
-    padding: 0 8px;
-    color: var(--text-2);
-  }
-
-  form .label {
-    margin-top: 12px;
-  }
   .label-row {
     display: flex;
     align-items: baseline;
     justify-content: space-between;
   }
-  .saved {
+  .saved > span {
     display: inline-flex;
     align-items: center;
     gap: 4px;
     color: var(--success);
     font-size: 11.5px;
   }
-  .confirm {
-    border-color: color-mix(in srgb, var(--danger) 40%, transparent);
+  .confirm,
+  .confirm:hover {
     background: var(--danger-tint);
     color: var(--danger);
   }
   .nav-row.update {
-    margin: 4px 0;
-    min-height: 24px;
     color: var(--accent);
   }
   .mono {
@@ -503,21 +496,6 @@
     letter-spacing: 0.1em;
   }
 
-  .nav-row {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    width: 100%;
-    margin-top: 12px;
-    padding: 0;
-    border: 0;
-    background: none;
-    text-align: left;
-  }
-  .nav-row > .switch-text {
-    flex: 1;
-    min-width: 0;
-  }
   .nav-value {
     color: var(--text-2);
     font-size: 12px;
@@ -526,9 +504,13 @@
   .nav-arrow {
     color: var(--text-3);
     transform: rotate(-90deg);
+    transition:
+      color var(--fast),
+      transform var(--base) var(--ease-out);
   }
   .nav-row:hover .nav-arrow {
     color: var(--text);
+    transform: translateX(3px) rotate(-90deg);
   }
 
   .app-row {
@@ -571,6 +553,9 @@
   }
   .chevron.collapsed {
     transform: rotate(-90deg);
+  }
+  .advanced {
+    padding-top: 12px;
   }
   .advanced .section-title {
     margin-top: 20px;

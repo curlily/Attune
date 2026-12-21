@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { fade } from "../lib/motion";
+  import { fade, roll } from "../lib/motion";
   import { app } from "../lib/app.svelte";
   import { currentCover, livePosition } from "../lib/current.svelte";
   import Icon from "../lib/Icon.svelte";
@@ -40,22 +40,28 @@
       {/if}
     </div>
     <div class="song" data-tauri-drag-region>
-      <Marquee class="title">{current?.track.title ?? "Nothing queued"}</Marquee>
-      <Marquee class="artist">{current?.track.artists.join(", ") ?? ""}</Marquee>
+      <div class="names" data-tauri-drag-region>
+        {#key current?.entryId}
+          <div in:roll out:roll={{ quick: true }}>
+            <Marquee class="title">{current?.track.title ?? "Nothing queued"}</Marquee>
+            <Marquee class="artist">{current?.track.artists.join(", ") ?? ""}</Marquee>
+          </div>
+        {/key}
+      </div>
       <span class="separator"></span>
       <div class="states">
       <div class="line" role="status" data-tauri-drag-region>
         {#if notice}
-          <span class="own {notice.tone}" title={notice.text}>{notice.text}</span>
+          {#key notice.id}<span class="own {notice.tone}" title={notice.text} in:roll>{notice.text}</span>{/key}
         {:else if badge && showsOwnBadge(status)}
-          <span class="own {badge.tone}"><Icon name={badge.icon} size={13} /> {badge.text}</span>
+          <span class="own {badge.tone}" in:roll><Icon name={badge.icon} size={13} /> {badge.text}</span>
         {/if}
         {#if canResync && !notice}
           <button class="btn resync" onclick={() => app.resync()}>Resync</button>
         {/if}
       </div>
       {#if !notice && !canResync}
-        <ul data-tauri-drag-region>
+        <ul data-tauri-drag-region in:fade={{ duration: 200 }}>
           {#each shownPeople as person (person.id)}
             <li class={person.state.tone} title="{person.name}: {person.state.text}">
               <Icon name={person.state.icon} size={13} label="{person.name}: {person.state.text}" />
@@ -83,7 +89,7 @@
     </div>
     {#if current}
       <div class="progress" aria-hidden="true" use:playback.bar>
-        <div class="bar" style:transform="scaleX({playback.fraction})"></div>
+        <div class="bar" class:jumping={playback.jumping} style:transform="scaleX({playback.fraction})"></div>
       </div>
     {/if}
   </div>
@@ -141,6 +147,9 @@
     transform-origin: left;
     will-change: transform;
   }
+  .bar.jumping {
+    transition: transform 320ms var(--ease-travel);
+  }
 
   .song {
     min-width: 0;
@@ -148,10 +157,13 @@
     display: flex;
     flex-direction: column;
   }
-  .song > span {
-    overflow: hidden;
-    white-space: nowrap;
-    text-overflow: ellipsis;
+  .names {
+    display: grid;
+  }
+  .names > div {
+    grid-area: 1 / 1;
+    min-width: 0;
+    line-height: 1.35;
   }
   .song :global(.title) {
     font-weight: 600;
@@ -175,10 +187,12 @@
     gap: 6px;
     min-width: 0;
   }
+  /* Its button sits clear of the line above; the row hangs a little
+     lower instead. */
   .states {
     gap: 0;
     height: 24px;
-    margin: -4px 0;
+    margin: 1px 0 -6px;
   }
   .line > :global(:last-child) {
     margin-right: 8px;

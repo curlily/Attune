@@ -2,7 +2,7 @@
   // Settings > Overlay: the small notification drawn over games and other
   // apps when something happens in the session.
   import { fadeOverflow, radioKeys } from "../lib/actions";
-  import { slide } from "../lib/motion";
+  import { fade, fold } from "../lib/motion";
   import {
     api,
     errorText,
@@ -12,7 +12,6 @@
     type ShowWhen,
   } from "../lib/api";
   import { app } from "../lib/app.svelte";
-  import Icon from "../lib/Icon.svelte";
 
   let error = $state<string | null>(null);
   let overlay = $derived(app.settings?.overlay);
@@ -94,12 +93,9 @@
   ];
 </script>
 
-<div class="settings scroll" use:fadeOverflow>
-  <button class="btn ghost back" onclick={() => (app.settingsPage = "main")}>
-    <Icon name="back" size={14} /> Settings
-  </button>
-
+<div class="settings-page scroll" use:fadeOverflow>
   {#if overlay}
+    <div class="group arrive">
     <button
       class="switch-row"
       role="switch"
@@ -112,74 +108,79 @@
       </span>
       <span class="switch" class:on={overlay.enabled}><span></span></span>
     </button>
+    </div>
 
-    {#if error}<p class="error-text" role="alert" transition:slide={{ duration: 160 }}>{error}</p>{/if}
+    {#if error}<p class="error-text" role="alert" transition:fold>{error}</p>{/if}
 
     {#if overlay.enabled}
-      <div transition:slide={{ duration: 180 }}>
-        <div class="divider"></div>
-
-        <h2 class="section-title">Mode</h2>
-        <div class="segmented" role="radiogroup" aria-label="Mode" use:radioKeys>
-          {#each MODES as [value, label]}
-            <button role="radio" aria-checked={overlay.mode === value} tabindex={overlay.mode === value ? 0 : -1} onclick={() => change({ mode: value })}>
-              {label}
-            </button>
-          {/each}
-        </div>
-        <p class="hint">{MODE_HINT[overlay.mode]}</p>
-
-        {#if overlay.mode === "persistent"}
-          <button
-            class="switch-row dim-row"
-            role="switch"
-            aria-checked={overlay.dimIdle}
-            onclick={() => change({ dimIdle: !overlay.dimIdle })}
-            transition:slide={{ duration: 160 }}
-          >
-            <span class="switch-text">
-              <span class="switch-label">Fade the song</span>
-              <span class="switch-hint">Until something happens</span>
-            </span>
-            <span class="switch" class:on={overlay.dimIdle}><span></span></span>
-          </button>
-        {/if}
-
-        <h2 class="section-title gap">Show when</h2>
-        <div class="segmented" role="radiogroup" aria-label="Show when" use:radioKeys>
-          {#each SHOW_WHEN as [value, label]}
-            <button role="radio" aria-checked={overlay.showWhen === value} tabindex={overlay.showWhen === value ? 0 : -1} onclick={() => change({ showWhen: value })}>
-              {label}
-            </button>
-          {/each}
-        </div>
-        <p class="hint">{SHOW_WHEN_HINT[overlay.showWhen]}</p>
-
-        <div class="row-pair">
-          <div>
-            <h2 class="section-title">Position</h2>
-            <div class="screen-outline" role="radiogroup" aria-label="Position">
-              {#each CORNERS as [corner, label]}
-                <button
-                  id="corner-{corner}"
-                  class="corner {corner}"
-                  role="radio"
-                  aria-checked={overlay.corner === corner}
-                  aria-label={label}
-                  title={label}
-                  tabindex={overlay.corner === corner ? 0 : -1}
-                  onclick={() => change({ corner })}
-                  onkeydown={(event) => cornerKey(event, corner)}
-                >
-                  <span></span>
-                </button>
-              {/each}
-            </div>
+      <div class="parts arrive" style:--i="1" transition:fold={{ duration: 340 }}>
+        <section>
+          <h2 class="section-title">Mode</h2>
+          <div class="segmented" role="radiogroup" aria-label="Mode" use:radioKeys>
+            {#each MODES as [value, label]}
+              <button role="radio" aria-checked={overlay.mode === value} tabindex={overlay.mode === value ? 0 : -1} onclick={() => change({ mode: value })}>
+                {label}
+              </button>
+            {/each}
           </div>
+          {#key overlay.mode}<p class="hint" in:fade={{ duration: 200 }}>{MODE_HINT[overlay.mode]}</p>{/key}
 
+          {#if overlay.mode === "persistent"}
+            <div class="dim-row" transition:fold>
+              <div class="group">
+                <button
+                  class="switch-row"
+                  role="switch"
+                  aria-checked={overlay.dimIdle}
+                  onclick={() => change({ dimIdle: !overlay.dimIdle })}
+                >
+                  <span class="switch-text">
+                    <span class="switch-label">Fade the song</span>
+                    <span class="switch-hint">Until something happens</span>
+                  </span>
+                  <span class="switch" class:on={overlay.dimIdle}><span></span></span>
+                </button>
+              </div>
+            </div>
+          {/if}
+        </section>
+
+        <section>
+          <h2 class="section-title">Show when</h2>
+          <div class="segmented" role="radiogroup" aria-label="Show when" use:radioKeys>
+            {#each SHOW_WHEN as [value, label]}
+              <button role="radio" aria-checked={overlay.showWhen === value} tabindex={overlay.showWhen === value ? 0 : -1} onclick={() => change({ showWhen: value })}>
+                {label}
+              </button>
+            {/each}
+          </div>
+          {#key overlay.showWhen}<p class="hint" in:fade={{ duration: 200 }}>{SHOW_WHEN_HINT[overlay.showWhen]}</p>{/key}
+        </section>
+
+        <section>
+          <h2 class="section-title">Position and duration</h2>
+          <div class="group place">
+          <div class="screen-outline" role="radiogroup" aria-label="Position">
+            <span class="pip {overlay.corner}" aria-hidden="true"></span>
+            {#each CORNERS as [corner, label]}
+              <button
+                id="corner-{corner}"
+                class="corner {corner}"
+                role="radio"
+                aria-checked={overlay.corner === corner}
+                aria-label={label}
+                title={label}
+                tabindex={overlay.corner === corner ? 0 : -1}
+                onclick={() => change({ corner })}
+                onkeydown={(event) => cornerKey(event, corner)}
+              >
+                <span></span>
+              </button>
+            {/each}
+          </div>
           <div class="duration">
-            <p class="section-title">
-              <label for="duration">Duration</label>
+            <p>
+              <label class="switch-label" for="duration">Duration</label>
               <span class="value">{seconds.toFixed(1)} s</span>
             </p>
             <input
@@ -193,43 +194,41 @@
               onchange={() => change({ flashMs: Math.round(seconds * 1000) })}
             />
           </div>
-        </div>
+          </div>
+        </section>
 
-        <div class="divider"></div>
+        <section>
+          <h2 class="section-title">What to show</h2>
+          <div class="group">
+            {#each GROUPS.filter((group) => !group.flashOnly || overlay.mode === "flash") as group (group.key)}
+              <button
+                class="switch-row"
+                role="switch"
+                aria-checked={overlay[group.key]}
+                onclick={() => change({ [group.key]: !overlay[group.key] })}
+                transition:fold
+              >
+                <span class="switch-text">
+                  <span class="switch-label">{group.label}</span>
+                  <span class="switch-hint">{group.hint}</span>
+                </span>
+                <span class="switch" class:on={overlay[group.key]}><span></span></span>
+              </button>
+            {/each}
+          </div>
+        </section>
 
-        <h2 class="section-title">What to show</h2>
-        {#each GROUPS.filter((group) => !group.flashOnly || overlay.mode === "flash") as group (group.key)}
-          <button
-            class="switch-row"
-            role="switch"
-            aria-checked={overlay[group.key]}
-            onclick={() => change({ [group.key]: !overlay[group.key] })}
-            transition:slide={{ duration: 160 }}
-          >
-            <span class="switch-text">
-              <span class="switch-label">{group.label}</span>
-              <span class="switch-hint">{group.hint}</span>
-            </span>
-            <span class="switch" class:on={overlay[group.key]}><span></span></span>
-          </button>
-        {/each}
-
-        <button class="btn wide test" onclick={test}>Show a test notification</button>
+        <button class="btn wide" onclick={test}>Show a test notification</button>
       </div>
     {/if}
   {/if}
 </div>
 
 <style>
-  .settings {
-    height: 100%;
-    padding: 8px 14px 14px;
-  }
-  .back {
-    margin: 0 0 8px -8px;
-    height: 28px;
-    padding: 0 8px;
-    color: var(--text-2);
+  .parts {
+    display: flex;
+    flex-direction: column;
+    gap: 22px;
   }
   .hint {
     margin: 5px 0 0;
@@ -237,18 +236,24 @@
     font-size: 11.5px;
   }
 
-  .row-pair {
+  /* The corner beside how long it stays there. */
+  .place {
     display: flex;
-    gap: 18px;
-    margin-top: 16px;
+    align-items: center;
+    gap: 20px;
+    padding: 14px;
+  }
+  .group.place > * + * {
+    border-top: 0;
   }
   .duration {
     flex: 1;
     min-width: 0;
   }
-  .duration .section-title {
+  .duration p {
     display: flex;
     justify-content: space-between;
+    margin: 0;
   }
   .value {
     color: var(--text-2);
@@ -257,7 +262,7 @@
   input[type="range"] {
     width: 100%;
     height: 24px;
-    margin: 10px 0 0;
+    margin: 4px 0 0;
     appearance: none;
     background: none;
   }
@@ -278,11 +283,12 @@
   /* A little screen with a pill in each corner: the chosen one is filled. */
   .screen-outline {
     position: relative;
-    width: 92px;
-    height: 58px;
+    flex: none;
+    width: 96px;
+    height: 60px;
     border: 1px solid var(--border-strong);
     border-radius: var(--radius-sm);
-    background: var(--surface-1);
+    background: var(--bg);
   }
   .corner {
     position: absolute;
@@ -307,34 +313,48 @@
   .corner:hover > span {
     border-color: var(--text-2);
   }
-  .corner[aria-checked="true"] > span {
-    border-color: var(--accent);
+  /* The filled pill glides to the chosen corner. */
+  .pip {
+    position: absolute;
+    top: 11px;
+    left: 8px;
+    width: 14px;
+    height: 6px;
+    border-radius: 3px;
     background: var(--accent);
+    transition: transform 340ms var(--ease-travel);
+    pointer-events: none;
+    z-index: 1;
   }
-  .topLeft {
+  .pip.topRight,
+  .pip.bottomRight {
+    --x: 64px;
+  }
+  .pip.bottomLeft,
+  .pip.bottomRight {
+    --y: 30px;
+  }
+  .pip {
+    transform: translate(var(--x, 0), var(--y, 0));
+  }
+  .corner.topLeft {
     top: 2px;
     left: 2px;
   }
-  .topRight {
+  .corner.topRight {
     top: 2px;
     right: 2px;
   }
-  .bottomLeft {
+  .corner.bottomLeft {
     bottom: 2px;
     left: 2px;
   }
-  .bottomRight {
+  .corner.bottomRight {
     bottom: 2px;
     right: 2px;
   }
 
-  .test {
-    margin-top: 18px;
-  }
   .dim-row {
-    margin-top: 14px;
-  }
-  .gap {
-    margin-top: 16px;
+    padding-top: 12px;
   }
 </style>

@@ -8,7 +8,7 @@
     "build": "vite build",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "check:bridges": "node --check core/src/adapters/tidal.js && node --check core/src/adapters/spotify.js && node --check core/src/adapters/youtube_music.js && node --check core/src/adapters/apple_music.js && node --check core/src/adapters/matcher.js",
-    "test": "node --test core/tests/matcher.test.mjs core/tests/tidal-bridge.test.mjs core/tests/spotify-bridge.test.mjs core/tests/youtube-music-bridge.test.mjs core/tests/apple-music-bridge.test.mjs && npm run check:bridges",
+    "test": "node --test core/tests/matcher.test.mjs core/tests/tidal-bridge.test.mjs core/tests/spotify-bridge.test.mjs core/tests/youtube-music-bridge.test.mjs core/tests/apple-music-bridge.test.mjs tests/cover-size.test.mjs && npm run check:bridges",
     "tauri": "tauri"
   },
   "devDependencies": {
@@ -21,6 +21,8 @@
     "vite": "^7.3.8"
   },
   "dependencies": {
+    "@fontsource-variable/fredoka": "^5.3.1",
+    "@fontsource-variable/nunito": "^5.3.1",
     "@tauri-apps/api": "^2.12.4"
   }
 }

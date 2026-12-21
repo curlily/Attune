@@ -7,12 +7,15 @@
   let {
     value = $bindable(""),
     disabled = false,
+    busy = false,
     describedby,
     invalid = false,
     oninput,
   }: {
     value?: string;
     disabled?: boolean;
+    /** The code is being tried: its letters bob in turn. */
+    busy?: boolean;
     /** ID of the text that says what's wrong. */
     describedby?: string;
     invalid?: boolean;
@@ -54,7 +57,7 @@
   }
 </script>
 
-<label class="code" class:focused class:disabled>
+<label class="code" class:disabled class:busy class:refused={invalid}>
   <span class="sr-only">Join code</span>
   <input
     bind:this={input}
@@ -76,8 +79,9 @@
       class:filled={index < value.length}
       class:invalid
       class:active={focused && index === Math.min(value.length, LENGTH - 1)}
+      style:--n={index}
     >
-      {value[index] ?? ""}
+      {#key value[index]}<span class="letter">{value[index] ?? ""}</span>{/key}
     </span>
   {/each}
 </label>
@@ -86,12 +90,27 @@
   .code {
     position: relative;
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
-    gap: 8px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: clamp(6px, 1cqi, 10px);
     cursor: text;
   }
-  .code.disabled {
+  .code.disabled:not(.busy) {
     opacity: 0.6;
+  }
+  /* No such session: one short shake of the head. */
+  .code.refused {
+    animation: refuse 340ms var(--ease-out);
+  }
+  @keyframes refuse {
+    20% {
+      transform: translateX(-5px);
+    }
+    45% {
+      transform: translateX(4px);
+    }
+    70% {
+      transform: translateX(-2px);
+    }
   }
 
   input {
@@ -105,17 +124,44 @@
   .box {
     display: grid;
     place-items: center;
-    height: 46px;
+    /* Grows with the window (the page is a size container). */
+    min-height: clamp(56px, 8.4cqi, 88px);
     border: 1px solid var(--border-field);
-    border-radius: var(--radius);
+    border-radius: 12px;
     background: var(--surface-1);
-    font: 600 20px var(--font-mono);
+    font-family: var(--font-display);
+    font-size: clamp(22px, 4cqi, 40px);
+    font-weight: 700;
     transition:
       border-color var(--fast),
-      background var(--fast),
+      background var(--base),
+      box-shadow var(--fast),
       transform var(--base) var(--ease-spring);
   }
+  .letter {
+    animation: land 220ms var(--ease-spring);
+  }
+  @keyframes land {
+    from {
+      opacity: 0;
+      transform: translateY(6px) scale(0.7);
+    }
+  }
+  .busy .box {
+    animation: bob 1.1s calc(var(--n) * 110ms) var(--ease-travel) infinite;
+  }
+  @keyframes bob {
+    0%,
+    55%,
+    100% {
+      transform: translateY(-1px);
+    }
+    25% {
+      transform: translateY(-6px);
+    }
+  }
   .box.filled {
+    border-color: transparent;
     background: var(--surface-2);
     transform: translateY(-1px);
   }
@@ -125,5 +171,12 @@
   .box.active {
     border-color: var(--accent);
     box-shadow: 0 0 0 3px var(--accent-tint);
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .code.refused,
+    .letter,
+    .busy .box {
+      animation: none;
+    }
   }
 </style>

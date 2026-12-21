@@ -1,52 +1,69 @@
 <script lang="ts">
-  import { flip, fly } from "./motion";
-  import { cubicOut } from "svelte/easing";
+  import { ListPlace, flip, fly } from "./motion";
   import type { RuntimeStatus } from "./api";
   import Icon from "./Icon.svelte";
   import { PROVIDER_NAMES, app } from "./app.svelte";
   import ProviderLogo from "./ProviderLogo.svelte";
   import Section from "./Section.svelte";
+  import Swap from "./Swap.svelte";
   import { participantBadge } from "./status";
   import { providerColors } from "./theme";
 
-  let { status, shown = true }: { status: RuntimeStatus; shown?: boolean } = $props();
+  // Everyone in the session: a name and their music app's logo (there are
+  // no accounts, so no pictures). Chips in a narrow window, cards in a wide
+  // one; in sync shows as a tick alone in the chips, with its words for
+  // screen readers.
+  let { status }: { status: RuntimeStatus } = $props();
+
+  const list = new ListPlace();
+  $effect.pre(() => {
+    void status.participants;
+    list.remember();
+  });
 </script>
 
-<!-- Below the queue, scrolling once it would take more than about a third. -->
-<Section {shown} id="listeners" title="Listening" count={status.participants.length} maxHeight="36%">
-  <ul>
+<Section title="Listening" count={status.participants.length}>
+  <ul bind:this={list.el}>
     {#each status.participants as person (person.clientId)}
       {@const badge = participantBadge(person)}
       {@const colors = providerColors(person.provider, app.mode)}
+      {@const isHost = person.clientId === status.hostClientId}
+      {@const tags = [person.clientId === status.clientId && "you", isHost && "host"].filter(Boolean).join(" · ")}
       <li
-        animate:flip={{ duration: 220 }}
-        in:fly={{ x: -12, duration: 260, easing: cubicOut }}
-        out:fly={{ x: 12, duration: 180 }}
+        class={badge.tone}
+        animate:flip={{ list }}
+        in:fly={{ y: 10, duration: 360 }}
+        out:fly={{ y: -6, duration: 160 }}
       >
         <span
-          class="avatar"
+          class="logo"
           title={person.provider ? (PROVIDER_NAMES[person.provider] ?? person.provider) : undefined}
-          style:--brand={colors?.accent}
+          style:color={colors?.accent}
         >
           {#if colors}
-            <ProviderLogo provider={person.provider} size={12} />
+            <ProviderLogo provider={person.provider} size={18} />
           {:else}
-            <span aria-hidden="true">{person.displayName.slice(0, 1).toUpperCase()}</span>
+            <Icon name="music" size={16} />
           {/if}
         </span>
-        <span class="name">{person.displayName}</span>
-        {#if person.clientId === status.hostClientId}
-          <span
-            class="host"
-            title={status.othersCanControl ? "Everyone can change what's playing" : "Only the host can change what's playing"}
-            >host</span
-          >
-        {/if}
-        {#if person.clientId === status.clientId}<span class="you">you</span>{/if}
-        <span class="spacer"></span>
-        <span class="state {badge.tone}">
-          <Icon name={badge.icon} size={13} />
-          {badge.text}
+        <span class="who">
+          <span class="name">{person.displayName}</span>
+          {#if tags}
+            <span
+              class="tags"
+              title={isHost
+                ? status.othersCanControl
+                  ? "Everyone can change what's playing"
+                  : "Only the host can change what's playing"
+                : undefined}>{tags}</span
+            >
+          {/if}
+        </span>
+        <span class="state">
+          <Swap value={badge.text}>
+            <Icon name={badge.icon} size={14} />
+            <span class="words" class:quiet={badge.tone === "success"}>{badge.text}</span>
+          </Swap>
         </span>
       </li>
     {/each}
@@ -55,8 +72,11 @@
 
 <style>
   ul {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     margin: 0;
-    padding: 0;
+    padding: 1px 0;
     list-style: none;
   }
 
@@ -64,64 +84,108 @@
     display: flex;
     align-items: center;
     gap: 8px;
-    height: 32px;
+    min-width: 0;
+    height: 36px;
+    padding: 0 12px 0 10px;
+    border-radius: 99px;
+    background: var(--surface-1);
+    box-shadow: 0 0 0 1px var(--border);
+    transition:
+      background var(--move),
+      box-shadow var(--move);
+  }
+  /* Catching up stands out: its own tint and edge, not colour alone. */
+  li.busy {
+    background: var(--busy-tint);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--busy) 35%, transparent);
+  }
+  li.danger {
+    background: var(--danger-tint);
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent);
   }
 
-  .avatar {
+  .logo {
     display: grid;
-    place-items: center;
-    width: 22px;
-    height: 22px;
-    border-radius: 50%;
     flex: none;
-    background: color-mix(in srgb, var(--brand, var(--text-2)) 16%, var(--surface-1));
-    color: var(--brand, var(--text-2));
-    font-size: 11px;
-    font-weight: 600;
+    color: var(--text-2);
+  }
+  .who {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    min-width: 0;
   }
   .name {
     overflow: hidden;
+    font-weight: 600;
     white-space: nowrap;
     text-overflow: ellipsis;
   }
-  .you {
-    padding: 0 6px;
-    border-radius: 10px;
-    background: var(--accent-tint);
-    color: var(--accent);
-    font-size: 11px;
-  }
-  .host {
-    padding: 0 6px;
-    border: 1px solid var(--border-strong);
-    border-radius: 10px;
-    color: var(--text-2);
-    font-size: 11px;
-  }
-  .spacer {
-    flex: 1;
+  .tags {
+    flex: none;
+    color: var(--text-3);
+    font-size: 12px;
   }
 
   .state {
     display: inline-flex;
     align-items: center;
-    gap: 5px;
+    gap: 4px;
     flex: none;
-    font-size: 11.5px;
+    font-size: 12px;
+    font-weight: 600;
+    transition: color var(--base);
   }
-  .success {
+  .words.quiet {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+  .success .state {
     color: var(--success);
   }
-  .warning {
+  .warning .state {
     color: var(--warning);
   }
-  .danger {
+  .danger .state {
     color: var(--danger);
   }
-  .muted {
+  .muted .state {
     color: var(--text-3);
   }
-  .busy {
+  .busy .state {
     color: var(--busy);
+  }
+
+  /* Wide: cards in a grid, the name over its tags, the state in words. */
+  @container page (min-width: 640px) {
+    ul {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    }
+    li {
+      height: auto;
+      min-height: 54px;
+      padding: 8px 14px 8px 12px;
+      border-radius: 14px;
+    }
+    .who {
+      flex-direction: column;
+      gap: 0;
+      flex: 1;
+      line-height: 1.25;
+    }
+    .name {
+      max-width: 100%;
+    }
+    .words.quiet {
+      position: static;
+      width: auto;
+      height: auto;
+      overflow: visible;
+      clip-path: none;
+    }
   }
 </style>

@@ -44,6 +44,8 @@ export function currentCover(status: () => RuntimeStatus | null) {
 /** Redrawn at least this often while playing (the time shown), at most this often. */
 const SLOWEST_TICK_MS = 1_000;
 const FASTEST_TICK_MS = 50;
+/** A change of position bigger than this isn't just playing on. */
+const JUMP_MS = 1_500;
 
 /**
  * Live position of the session's playback. Playback is controlled in the
@@ -69,6 +71,32 @@ export function livePosition(status: () => RuntimeStatus | null) {
     return duration ? Math.min(live, duration) : live;
   };
   const position = $derived(liveAt(now));
+
+  // Someone sought, or the song changed: the bar glides to its new place.
+  // Known from two reports that don't follow from one another.
+  let jumping = $state(false);
+  let last: { entryId?: string; position: number; at: number; playing: boolean } | null = null;
+  $effect(() => {
+    const current = status();
+    if (!current) return;
+    const at = Date.now();
+    const next = {
+      entryId: current.queue[0]?.entryId,
+      position: liveAt(at),
+      at,
+      playing: current.playback.isPlaying,
+    };
+    const before = last;
+    last = next;
+    if (!before) return;
+    const expected = before.position + (before.playing ? at - before.at : 0);
+    if (before.entryId === next.entryId && Math.abs(next.position - expected) < JUMP_MS) return;
+    jumping = true;
+    clearTimeout(jumpTimer);
+    jumpTimer = setTimeout(() => (jumping = false), 360);
+  });
+  let jumpTimer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => () => clearTimeout(jumpTimer));
 
   $effect(() => {
     if (!status()?.playback.isPlaying) return;
@@ -98,6 +126,10 @@ export function livePosition(status: () => RuntimeStatus | null) {
       observer.observe(node);
       measure();
       return { destroy: () => observer.disconnect() };
+    },
+    /** Just moved to another place in the song, or to another song. */
+    get jumping() {
+      return jumping;
     },
     get duration() {
       return duration;

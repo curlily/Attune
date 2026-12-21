@@ -1,12 +1,12 @@
 <script lang="ts">
   import { tick } from "svelte";
-  import { slide } from "../lib/motion";
-  import { api, errorText } from "../lib/api";
+  import { fold } from "../lib/motion";
+  import { api, errorText, events } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import CodeInput from "../lib/CodeInput.svelte";
   import Icon from "../lib/Icon.svelte";
   import ProviderLogo from "../lib/ProviderLogo.svelte";
-  import { providerColors } from "../lib/theme";
+  import Swap from "../lib/Swap.svelte";
 
   type Busy = "join" | "create" | "rejoin" | null;
 
@@ -16,10 +16,30 @@
   /** Something typed into the code can't be in one. */
   let dropped = $state(false);
   let codeInput = $state<CodeInput>();
+  /** Joining, and the session turned out to exist: its songs are being found. */
+  let found = $state(false);
+  /** The join card's title says what joining is doing. */
+  let joinTitle = $derived(
+    busy !== "join" ? "Join with a code" : found ? `Finding songs in ${app.providerName}` : "Joining",
+  );
+  /** The code last tried, so a failed one isn't retried until it changes. */
+  let tried = "";
+
+  $effect(() => {
+    const stop = events.onJoinFound(() => (found = true));
+    return () => void stop.then((unlisten) => unlisten());
+  });
+
+  // Four letters in: join, no button needed.
+  $effect(() => {
+    if (code.length < 4) tried = "";
+    else if (code !== tried && !busy) join();
+  });
 
   async function run(kind: Exclude<Busy, null>, start: Parameters<typeof app.enter>[0]) {
     if (busy) return;
     busy = kind;
+    found = false;
     error = null;
     try {
       await app.enter(start);
@@ -28,6 +48,7 @@
       if (kind === "rejoin") void app.refreshRejoin();
     } finally {
       busy = null;
+      found = false;
     }
     if (error?.kind === "join") {
       await tick(); // the field is enabled again
@@ -50,196 +71,264 @@
       codeInput?.select();
       return;
     }
+    tried = code;
     void run("join", () => api.joinSession(code));
   }
 
-  // Pick another app; the current one stays connected until a new one is
-  // chosen, so Back on that screen returns here unchanged.
-  function change() {
-    app.choosingProvider = true;
-  }
-
-  let brand = $derived(providerColors(app.connected, app.mode)?.accent);
 </script>
 
 {#snippet failure(kind: Exclude<Busy, null>)}
   {#if error?.kind === kind}
-    <p class="error-text" id="{kind}-error" role="alert" transition:slide={{ duration: 160 }}>{error.text}</p>
+    <p class="error-text" id="{kind}-error" role="alert" transition:fold>{error.text}</p>
   {/if}
 {/snippet}
 
-<div class="lobby scroll">
-<div class="content" bind:offsetHeight={app.lobbyHeight}>
-  <div class="connected" style:--brand={brand}>
-    <span class="logo"><ProviderLogo provider={app.connected} size={16} /></span>
-    <span>Connected to <strong>{app.providerName}</strong></span>
-    <span class="spacer"></span>
-    <button class="btn ghost small" onclick={change} disabled={busy !== null}>Change</button>
+<!-- Home: centred in the window and grown with it. Which music app is
+     connected, and changing it, is in the top bar. -->
+<div class="home scroll">
+<div class="content">
+  <h2 class="display arrive">Listen together</h2>
+
+  <div class="cards">
+    <form
+      class="card join arrive"
+      style:--i="1"
+      onsubmit={(event) => {
+        event.preventDefault();
+        join();
+      }}
+    >
+      <h3>
+        <Swap value={joinTitle}>
+          {joinTitle}
+          {#if busy === "join"}<span class="spinner"></span>{/if}
+        </Swap>
+      </h3>
+      <p class="sr-only" role="status">{busy === "join" ? joinTitle : ""}</p>
+      <CodeInput
+        bind:this={codeInput}
+        bind:value={code}
+        disabled={busy !== null}
+        busy={busy === "join"}
+        describedby="join-error"
+        invalid={error?.kind === "join"}
+        oninput={(bad) => {
+          dropped = bad;
+          error = null;
+        }}
+      />
+      {#if dropped}
+        <p class="hint" role="status" transition:fold>Codes are letters only, without I or O.</p>
+      {/if}
+      {@render failure("join")}
+    </form>
+
+    <div class="card start arrive" style:--i="2">
+      <h3>Start a session</h3>
+      <p class="from">
+        <span class="emblem"><ProviderLogo provider={app.connected} size={22} /></span>
+        <span>With your current {app.providerName} queue</span>
+      </p>
+      <button class="btn wide go light" onclick={() => run("create", api.createSession)} aria-busy={busy === "create"}>
+        <Swap value={busy === "create"}>
+          {#if busy === "create"}
+            <span class="spinner"></span> Starting…
+          {:else}
+            <Icon name="play" size={13} /> Start
+          {/if}
+        </Swap>
+      </button>
+    </div>
   </div>
+  {@render failure("create")}
 
   {#if app.rejoinCode}
-    <div class="rejoin" transition:slide={{ duration: 200 }}>
-      <div>
-        <p class="title">Rejoin {app.rejoinCode}?</p>
-        <p class="muted">You were in this session.</p>
-      </div>
-      <div class="rejoin-actions">
-        <button
-          class="btn primary"
-          aria-busy={busy === "rejoin"}
-          onclick={() => run("rejoin", api.rejoinSession)}
-        >
-          {#if busy === "rejoin"}<span class="spinner"></span>{/if} Rejoin
-        </button>
-        <button
-          class="icon-btn"
-          title="Don't rejoin"
-          onclick={async () => {
-            await api.dismissRejoin();
-            app.rejoinCode = null;
-          }}
-        >
-          <Icon name="x" label="Don't rejoin" />
-        </button>
-      </div>
+    <div class="rejoin arrive" style:--i="3" transition:fold>
+      <p>
+        <span class="code">{app.rejoinCode}</span>
+        <span class="muted">Your last session</span>
+      </p>
+      <button
+        class="btn primary small"
+        aria-busy={busy === "rejoin"}
+        onclick={() => run("rejoin", api.rejoinSession)}
+      >
+        <Swap value={busy === "rejoin"}>
+          {#if busy === "rejoin"}<span class="spinner"></span> Rejoining…{:else}Rejoin{/if}
+        </Swap>
+      </button>
+      <button
+        class="icon-btn"
+        title="Don't rejoin"
+        onclick={async () => {
+          await api.dismissRejoin();
+          app.rejoinCode = null;
+        }}
+      >
+        <Icon name="x" label="Don't rejoin" />
+      </button>
     </div>
   {/if}
   {@render failure("rejoin")}
-
-  <form
-    onsubmit={(event) => {
-      event.preventDefault();
-      join();
-    }}
-  >
-    <h2 class="section-title">Join a session</h2>
-    <CodeInput
-      bind:this={codeInput}
-      bind:value={code}
-      disabled={busy !== null}
-      describedby="join-error"
-      invalid={error?.kind === "join"}
-      oninput={(bad) => {
-        dropped = bad;
-        error = null;
-      }}
-    />
-    {#if dropped}
-      <p class="hint" role="status" transition:slide={{ duration: 160 }}>Codes are letters only, without I or O.</p>
-    {/if}
-    {@render failure("join")}
-    <button class="btn wide join" class:primary={code.length === 4} type="submit" aria-busy={busy === "join"}>
-      {#if busy === "join"}
-        <span class="spinner"></span> Joining and finding songs in {app.providerName}…
-      {:else}
-        Join
-      {/if}
-    </button>
-  </form>
-
-  <div class="or"><span>or</span></div>
-
-  <button class="btn wide" onclick={() => run("create", api.createSession)} aria-busy={busy === "create"}>
-    {#if busy === "create"}
-      <span class="spinner"></span> Starting…
-    {:else}
-      Start a new session with your current queue
-    {/if}
-  </button>
-
-  {@render failure("create")}
 </div>
 </div>
 
 <style>
-  /* The window fits the content (App.svelte); it scrolls only when that
-     would be taller than the full window. */
-  .lobby {
+  /* Centred both ways, scrolling only when the window is too short. */
+  .home {
     height: 100%;
+    display: flex;
+    flex-direction: column;
+    justify-content: safe center;
+    align-items: center;
+    padding: clamp(18px, 5cqi, 64px);
   }
   .content {
-    padding: 14px 14px 18px;
+    width: 100%;
+    max-width: 1000px;
   }
 
-  .connected {
-    display: flex;
-    align-items: center;
-    gap: 8px;
-    height: 36px;
-    padding: 0 4px 0 11px;
-    margin-bottom: 16px;
-    border: 1px solid color-mix(in oklab, var(--brand, var(--accent)) 30%, var(--border));
-    border-radius: var(--radius);
-    background: color-mix(in oklab, var(--brand, var(--accent)) 9%, var(--surface-1));
-    color: var(--text-2);
-  }
-  .connected strong {
-    color: var(--text);
-    font-weight: 600;
-  }
-  .logo {
+  .cards {
     display: grid;
-    color: var(--brand, var(--text));
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(12px, 1.8cqi, 20px);
+    margin-top: clamp(16px, 3cqi, 30px);
   }
-  .spacer {
+  @container page (min-width: 520px) {
+    .cards {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: clamp(12px, 1.6cqi, 18px);
+    min-width: 0;
+    padding: clamp(16px, 2.4cqi, 26px);
+  }
+  h3 {
+    margin: 0;
+    font-size: clamp(15px, 1.7cqi, 19px);
+    font-weight: 700;
+  }
+  /* The buttons line up along the cards' bottoms. */
+  .go {
+    margin-top: auto;
+  }
+  h3 :global(.swap) {
+    gap: 8px;
+  }
+  /* The letter boxes take the room the taller card beside them leaves. */
+  .join > :global(.code) {
     flex: 1;
   }
-  .small {
-    height: 26px;
-    padding: 0 9px;
-    font-size: 12px;
+
+  /* Starting one is the bold card: Attune's own colours, in either mode
+     and whatever the Match theme makes the accent. */
+  .start {
+    color: #fff;
+    background:
+      radial-gradient(120% 140% at 100% 0%, #c06ab8, transparent 60%),
+      linear-gradient(140deg, #5a48e0, #2a1f66);
+    box-shadow: 0 10px 30px rgb(58 40 170 / 0.3);
+  }
+  .from {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    flex: 1;
+    margin: 0;
+    line-height: 1.3;
+  }
+  .emblem {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: clamp(44px, 6cqi, 60px);
+    height: clamp(44px, 6cqi, 60px);
+    border-radius: 14px;
+    background: rgb(255 255 255 / 0.16);
+  }
+  .btn.light {
+    background: #fff;
+    color: #3a2bb8;
+  }
+  .btn.light:hover {
+    background: #ecebff;
   }
 
   .rejoin {
     display: flex;
     align-items: center;
-    gap: 10px;
-    padding: 12px;
-    margin-bottom: 18px;
-    border: 1px solid color-mix(in srgb, var(--accent) 45%, transparent);
-    border-radius: var(--radius-lg);
-    background: var(--accent-tint);
-  }
-  .rejoin > div:first-child {
-    flex: 1;
+    gap: 8px;
+    margin-top: clamp(12px, 1.8cqi, 20px);
+    padding: 8px 8px 8px 16px;
+    border-radius: 16px;
+    background: var(--surface-2);
   }
   .rejoin p {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
     margin: 0;
+    line-height: 1.25;
   }
-  .rejoin .title {
-    font-weight: 600;
+  .rejoin .code {
+    font-weight: 700;
+    letter-spacing: 0.14em;
   }
   .rejoin .muted {
     font-size: 12px;
   }
-  .rejoin-actions {
-    display: flex;
-    align-items: center;
-    gap: 2px;
+
+  /* Narrow and short (down to the smallest window): everything still fits
+     without scrolling. Start becomes one row. */
+  @container page (max-width: 519.9px) and (max-height: 480px) {
+    .home {
+      padding: 14px 18px;
+    }
+    .cards {
+      margin-top: 14px;
+    }
+    .card {
+      gap: 10px;
+      padding: 14px;
+    }
+    .start {
+      display: grid;
+      grid-template-columns: auto minmax(0, 1fr) auto;
+      gap: 2px 12px;
+      align-items: center;
+    }
+    .start h3 {
+      grid-area: 1 / 2;
+      align-self: end;
+    }
+    .from {
+      display: contents;
+      font-size: 12.5px;
+    }
+    .emblem {
+      grid-area: 1 / 1 / 3 / 2;
+    }
+    .from > :last-child {
+      grid-area: 2 / 2;
+      align-self: start;
+    }
+    .start .go {
+      grid-area: 1 / 3 / 3 / 4;
+      width: auto;
+      margin: 0;
+    }
   }
 
-  .join {
-    margin-top: 10px;
-  }
   .hint {
-    margin: 6px 0 0;
+    margin: 0;
     color: var(--text-2);
     font-size: 12px;
   }
-
-  .or {
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    margin: 18px 0;
-    color: var(--text-3);
-    font-size: 12px;
-  }
-  .or::before,
-  .or::after {
-    content: "";
-    flex: 1;
-    height: 1px;
-    background: var(--border);
+  .card :global(.error-text) {
+    margin: 0;
   }
 </style>
