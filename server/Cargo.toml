@@ -2,6 +2,7 @@
 name = "attune-server"
 version = "0.1.0"
 edition = "2024"
+license = "AGPL-3.0-only"
 rust-version = "1.85"
 description = "Attune's relay as a native WebSocket server, for local use and tests."
 

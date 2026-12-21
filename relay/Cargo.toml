@@ -2,6 +2,7 @@
 name = "attune-relay"
 version = "0.1.0"
 edition = "2024"
+license = "AGPL-3.0-only"
 rust-version = "1.88"
 description = "Attune's relay logic without I/O: sessions, seats, join codes and limits, shared by the native server and the Cloudflare Worker."
 
