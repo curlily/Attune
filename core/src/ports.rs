@@ -110,7 +110,10 @@ mod tests {
 
     #[test]
     fn reads_the_port_flag() {
-        assert_eq!(port_flag(OsStr::new("--remote-debugging-port=9322")), Some(9322));
+        assert_eq!(
+            port_flag(OsStr::new("--remote-debugging-port=9322")),
+            Some(9322)
+        );
         assert_eq!(port_flag(OsStr::new("--remote-debugging-port=0")), None);
         assert_eq!(port_flag(OsStr::new("--remote-debugging-pipe")), None);
     }
