@@ -34,6 +34,15 @@ Quiet, dark-first, and confident. The cover art brings the colour and the chrome
 - **Settings, Overlay:** a 560 px column centred in the window; the full width scrolls. Rows sit in groups (`.group`), one surface with hairlines between them, under a small title.
 - **Connect, First run:** centred, with display headings. Each music app is one line: its logo, its name over its state, and what to do. In two columns when wide.
 
+## Overlay
+
+Small notifications in a corner, over games and other apps (`src/overlay/Overlay.svelte`).
+
+- **A notification** is the app's card at a button's size: surface-1, a hairline, radius 11, 34 px tall, an icon and one line of Nunito. A song shows its cover, 5 px from three edges, and its artists in `--text-2`. Only warnings and errors tint the ring.
+- **Its width comes from its contents**, by layout, never from a measurement.
+- **Up to three stack**, the newest on top. Older ones step back (scale 0.94, then 0.88, and fainter) and stay lined up with the corner's edge. Each keeps its own time; a fourth pushes the oldest off.
+- **Persistent mode's** song or state steps back behind an arriving notification and forward again after the last one.
+
 ## Colour
 
 | Token | Dark | Light | Use |

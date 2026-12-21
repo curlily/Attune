@@ -1,9 +1,9 @@
-//! Notifications drawn over other apps: a small click-through pill in a
+//! Notifications drawn over other apps: a small click-through notification in a
 //! corner of the screen, for when Attune runs in the background (a game in
 //! front, say) and something happens in the session.
 //!
-//! Every event shows the moment it arrives and replaces whatever is on
-//! screen: nothing waits, groups or queues. In persistent mode the pill
+//! Every event shows the moment it arrives, on top of the last ones still
+//! up: nothing waits or is merged. In persistent mode a notification
 //! stays between events, showing an ongoing state or else the song
 //! ([`rest_for`]). What to say is decided here (`label_*`, `rest_for`,
 //! `should_show`, pure and tested); where and how in [`overlay`], and
@@ -38,7 +38,7 @@ pub enum Group {
     Songs,
 }
 
-/// How the pill's icon is coloured.
+/// How the icon is coloured.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Tone {
@@ -54,6 +54,9 @@ pub enum Tone {
 pub struct Flash {
     pub icon: &'static str,
     pub text: String,
+    /// Shown quieter after the text (a song's artists).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
     pub tone: Tone,
     /// Album art shown in place of the icon (song changes).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -65,18 +68,18 @@ impl Flash {
         Self {
             icon,
             text: text.into(),
+            detail: None,
             tone,
             cover: None,
         }
     }
 }
 
-/// "Title \u{2014} Artist, Artist", or the title alone.
-fn song_line(track: &attune_core::protocol::TrackDescriptor) -> String {
-    if track.artists.is_empty() {
-        track.title.clone()
-    } else {
-        format!("{} \u{2014} {}", track.title, track.artists.join(", "))
+/// A song: its title, and its artists as the quieter part.
+fn song(icon: &'static str, track: &attune_core::protocol::TrackDescriptor) -> Flash {
+    Flash {
+        detail: (!track.artists.is_empty()).then(|| track.artists.join(", ")),
+        ..Flash::new(icon, track.title.clone(), Tone::Info)
     }
 }
 
@@ -91,7 +94,7 @@ pub fn song_change(seen: Option<&(String, String)>, status: &RuntimeStatus) -> O
     }
     Some(Flash {
         cover: current.track.cover_url.clone(),
-        ..Flash::new("music", song_line(&current.track), Tone::Info)
+        ..song("music", &current.track)
     })
 }
 
@@ -103,7 +106,7 @@ pub struct Rest {
     pub song: bool,
 }
 
-/// Persistent mode's pill between events: an ongoing state if there is one
+/// Persistent mode's notification between events: an ongoing state if there is one
 /// (and the Sync group is on), else what's playing. `interrupted`: why the
 /// music app stepped out on its own ("advertisement", "preview").
 pub fn rest_for(status: &RuntimeStatus, interrupted: Option<&str>, sync_on: bool) -> Option<Rest> {
@@ -136,14 +139,13 @@ pub fn rest_for(status: &RuntimeStatus, interrupted: Option<&str>, sync_on: bool
         return None;
     }
     let current = status.queue.first()?;
-    let text = song_line(&current.track);
     let icon = if status.playback.is_playing {
         "play"
     } else {
         "pause"
     };
     Some(Rest {
-        flash: Flash::new(icon, text, Tone::Info),
+        flash: song(icon, &current.track),
         song: true,
     })
 }
@@ -305,7 +307,7 @@ fn offer<R: Runtime>(app: &AppHandle<R>, group: Group, flash: Flash) -> bool {
 }
 
 /// After someone skips or picks a song, its notification says so; the
-/// song card that would follow at once would only wipe it out.
+/// song card that would follow at once would only repeat it.
 const SONG_ACTION_COVERS: Duration = Duration::from_secs(2);
 static LAST_SONG_ACTION: Mutex<Option<Instant>> = Mutex::new(None);
 /// The session and entry the song card last saw.
@@ -340,7 +342,7 @@ fn on_song<R: Runtime>(app: &AppHandle<R>, status: &RuntimeStatus) {
     }
 }
 
-/// The session's last status, so a settings change can redo the pill.
+/// The session's last status, so a settings change can redo the rest.
 static LAST_STATUS: Mutex<Option<RuntimeStatus>> = Mutex::new(None);
 
 /// The overlay settings changed: apply them now, island included.
@@ -355,7 +357,7 @@ pub fn settings_changed<R: Runtime>(app: &AppHandle<R>) {
     overlay::settings_changed(app);
 }
 
-/// The session's status changed: update persistent mode's pill.
+/// The session's status changed: update persistent mode's rest.
 pub fn on_status<R: Runtime>(app: &AppHandle<R>, status: &RuntimeStatus) {
     *LAST_STATUS
         .lock()
@@ -512,7 +514,7 @@ mod tests {
         };
         assert_eq!(
             rest(SyncState::Synced, true, None, true),
-            Some(("Song \u{2014} A, B".to_owned(), true))
+            Some(("Song".to_owned(), true))
         );
         assert_eq!(
             rest_for(&status(SyncState::Synced, false, song), None, true)
@@ -532,7 +534,7 @@ mod tests {
         // With the Sync group off the song shows through.
         assert_eq!(
             rest(SyncState::Resyncing, true, None, false),
-            Some(("Song \u{2014} A, B".to_owned(), true))
+            Some(("Song".to_owned(), true))
         );
         assert_eq!(rest(SyncState::Ended, true, None, true), None);
         assert_eq!(
@@ -550,7 +552,10 @@ mod tests {
         assert_eq!(song_change(None, &now), None, "joining isn't a change");
         assert_eq!(song_change(Some(&seen("Song")), &now), None, "same song");
         let card = song_change(Some(&seen("Earlier")), &now).unwrap();
-        assert_eq!(card.text, "Song \u{2014} A");
+        assert_eq!(
+            (card.text.as_str(), card.detail.as_deref()),
+            ("Song", Some("A"))
+        );
         let other_session = ("ABCD".to_owned(), "Earlier".to_owned());
         assert_eq!(song_change(Some(&other_session), &now), None);
         assert_eq!(

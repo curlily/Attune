@@ -55,13 +55,14 @@ full songs play.
 
 ## Overlay
 
-While you're in a session, a small pill in a corner of the screen tells you what
-happens, even over a full-screen game: "Paused by Lily", "Sam joined", "Stepped
+While you're in a session, a small notification in a corner of the screen tells you
+what happens, even over a full-screen game: "Paused by Lily", "Sam joined", "Stepped
 out: ad". It never takes focus and clicks go straight through it.
 
 - **Flash** (default) shows each event for a moment. **Persistent** keeps a small
-  status pill up for the whole session, showing what's playing between events.
-- A new event replaces the one on screen at once; nothing waits or piles up.
+  one up for the whole session, showing what's playing between events.
+- Every event shows at once. When several come close together, up to three stack,
+  the newest on top and the older ones smaller and fainter.
 - Optional song cards show the new song's name and cover when it changes.
 - With the **Match** theme it takes the music app's colours.
 

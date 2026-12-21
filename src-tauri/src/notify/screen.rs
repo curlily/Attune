@@ -18,12 +18,14 @@ pub enum Foreground {
     Other,
 }
 
-/// The overlay window's size in page pixels: room for the widest pill.
+/// The overlay window's size in page pixels: room for three of the widest
+/// notifications and, around them, their shadows (Overlay.svelte's `EDGE`).
 /// It is click-through, so the empty part doesn't get in the way.
-pub const OVERLAY_WIDTH: f64 = 360.0;
-pub const OVERLAY_HEIGHT: f64 = 52.0;
-/// Gap between the overlay and the screen's edges.
-const MARGIN: f64 = 14.0;
+pub const OVERLAY_WIDTH: f64 = 372.0;
+pub const OVERLAY_HEIGHT: f64 = 140.0;
+/// Gap between the window and the screen's edges. With the page's own 14,
+/// notifications sit 18 from them.
+const MARGIN: f64 = 4.0;
 
 /// The main window is open (not in the tray or minimised).
 pub fn attune_shown<R: Runtime>(app: &AppHandle<R>) -> bool {
@@ -289,10 +291,10 @@ mod tests {
             height: 1080,
         };
         let r = corner_rect(area, 1.5, Corner::BottomRight);
-        assert_eq!((r.width, r.height), (540, 78));
-        assert_eq!(r.x + r.width, 1920 + 1920 - 21);
-        assert_eq!(r.y + r.height, 1080 - 21);
+        assert_eq!((r.width, r.height), (558, 210));
+        assert_eq!(r.x + r.width, 1920 + 1920 - 6);
+        assert_eq!(r.y + r.height, 1080 - 6);
         let r = corner_rect(area, 1.0, Corner::TopLeft);
-        assert_eq!((r.x, r.y), (1920 + 14, 14));
+        assert_eq!((r.x, r.y), (1920 + 4, 4));
     }
 }

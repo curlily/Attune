@@ -4,9 +4,10 @@
 //! notification and closed again after it.
 //!
 //! The page shows two layers: a *flash* (something just happened) on top
-//! of the *rest* (persistent mode only: an ongoing state, or the song). A
-//! flash replaces the one before at once and falls back to the rest when
-//! its time is up. In flash mode there is no rest, so the window hides.
+//! of the *rest* (persistent mode only: an ongoing state, or the song).
+//! Flashes that come close together stack, up to [`MAX_FLASHES`], each for
+//! its own time; after the last one the rest shows again. In flash mode
+//! there is no rest, so the window hides.
 
 use std::{
     sync::{
@@ -34,6 +35,8 @@ use crate::{
 };
 
 pub const OVERLAY: &str = "overlay";
+/// How many flashes show at once (Overlay.svelte's `MAX`).
+const MAX_FLASHES: usize = 3;
 /// The page's fade-out after a flash's time is up; the window is hidden
 /// once it's done (when there's no rest to show).
 const FADE_MS: u64 = 220;
@@ -53,8 +56,8 @@ pub struct OverlayState {
     in_session: AtomicBool,
     /// The page is listening.
     ready: AtomicBool,
-    /// A flash to send once it is.
-    pending: Mutex<Option<FlashPayload>>,
+    /// Flashes to send once it is, oldest first: the last [`MAX_FLASHES`].
+    pending: Mutex<Vec<FlashPayload>>,
     /// What the rest layer would show, before the settings have their say.
     rest: Mutex<Option<Rest>>,
     /// The rest layer as last sent to the page.
@@ -189,6 +192,7 @@ pub fn close_overlay<R: Runtime>(app: &AppHandle<R>) {
     *lock(&state.rest) = None;
     *lock(&state.sent_rest) = None;
     *lock(&state.placed) = None;
+    lock(&state.pending).clear();
     if let Some(window) = app.get_webview_window(OVERLAY) {
         let _ = window.destroy();
     }
@@ -241,7 +245,16 @@ pub fn set_rest<R: Runtime>(app: &AppHandle<R>, rest: Option<Rest>) {
     }
 }
 
-/// Show `flash` now, over whatever is there.
+/// Keep `payload` for when the page listens, dropping what it would push
+/// off anyway.
+fn queue_pending(pending: &mut Vec<FlashPayload>, payload: FlashPayload) {
+    pending.push(payload);
+    if pending.len() > MAX_FLASHES {
+        pending.remove(0);
+    }
+}
+
+/// Show `flash` now, on top of whatever is there.
 pub fn show<R: Runtime>(
     app: &AppHandle<R>,
     settings: &OverlaySettings,
@@ -267,7 +280,7 @@ pub fn show<R: Runtime>(
     if state.ready.load(Ordering::SeqCst) {
         let _ = app.emit_to(OVERLAY, "overlay-flash", payload);
     } else {
-        *lock(&state.pending) = Some(payload);
+        queue_pending(&mut lock(&state.pending), payload);
     }
 
     let app = app.clone();
@@ -333,7 +346,7 @@ pub async fn overlay_ready(app: AppHandle) -> Option<ProviderId> {
     state.ready.store(true, Ordering::SeqCst);
     *lock(&state.sent_rest) = None;
     refresh(&app);
-    if let Some(payload) = lock(&state.pending).take() {
+    for payload in lock(&state.pending).drain(..) {
         let _ = app.emit_to(OVERLAY, "overlay-flash", payload);
     }
     provider
@@ -348,12 +361,31 @@ mod tests {
         Rest {
             flash: Flash {
                 icon: "play",
-                text: "Song — Artist".to_owned(),
+                text: "Song".to_owned(),
+                detail: Some("Artist".to_owned()),
                 tone: Tone::Info,
                 cover: None,
             },
             song: true,
         }
+    }
+
+    #[test]
+    fn a_burst_before_the_page_listens_keeps_the_last_three() {
+        let mut pending = Vec::new();
+        for text in ["1", "2", "3", "4"] {
+            let payload = FlashPayload {
+                flash: Flash {
+                    text: text.to_owned(),
+                    ..song().flash
+                },
+                duration_ms: 3_000,
+                corner: Corner::BottomRight,
+            };
+            queue_pending(&mut pending, payload);
+        }
+        let texts: Vec<_> = pending.iter().map(|p| p.flash.text.as_str()).collect();
+        assert_eq!(texts, ["2", "3", "4"]);
     }
 
     #[test]
@@ -366,7 +398,7 @@ mod tests {
             ..OverlaySettings::default()
         };
         let payload = rest_payload(&persistent, Some(&song()));
-        assert_eq!(payload.rest.unwrap().text, "Song — Artist");
+        assert_eq!(payload.rest.unwrap().text, "Song");
         assert!(payload.dim, "the song is dimmed by default");
 
         let bright = OverlaySettings {
