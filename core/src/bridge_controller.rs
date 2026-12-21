@@ -35,7 +35,7 @@ use tokio::time::sleep;
 use tracing::{debug, error, info, warn};
 
 use crate::{
-    Error, Result,
+    Error, Result, ports,
     protocol::{QueueEntry, SessionMusicState, SessionOperation, SessionSnapshot, TrackDescriptor},
     structs::{BrowserPage, PlayState, ProviderConfig, QueueState, Track},
 };
@@ -116,12 +116,19 @@ const WATCH_INTERVAL: Duration = Duration::from_secs(2);
 const WATCH_MISSES: u32 = 2;
 
 impl BridgeController {
-    pub async fn initialise(config: ProviderConfig) -> Result<Self> {
+    pub async fn initialise(mut config: ProviderConfig) -> Result<Self> {
         let (event_tx, _) = broadcast::channel(64);
+
+        // Already running with a debug port: that's the port to use, even
+        // when it isn't the usual one.
+        let running_port = ports::running_port(&ports::processes(), &config);
+        if let Some(port) = running_port {
+            config.debugging_port = port;
+        }
 
         if music_client_running(config.debugging_port, &config.page_url).await? {
             // Ready to attach.
-        } else if debug_port_open(config.debugging_port).await {
+        } else if running_port.is_some() && debug_port_open(config.debugging_port).await {
             // Started with the debug port, but its page is missing for the
             // moment (e.g. mid-reload). It comes back by itself; restarting
             // here killed the user's client for nothing (seen live).
@@ -129,6 +136,7 @@ impl BridgeController {
         } else if let Some(browser) = &config.browser {
             // A page in the user's browser: open a window of our own and
             // never close the browser, which holds their other windows.
+            config.debugging_port = ports::free_port(config.debugging_port).await;
             launch_browser_page(
                 &config.executable_path,
                 browser,
@@ -138,8 +146,11 @@ impl BridgeController {
             // Not running, or running without the debug port: (re)start it
             // with the port. Interrupts playback once, when Attune first
             // connects to a normally started client.
+            // The usual port may belong to another program (e.g. a browser
+            // started for debugging): then any free one.
             let mut sys = System::default();
             kill_music_client(&mut sys, &config.executable_path).await?;
+            config.debugging_port = ports::free_port(config.debugging_port).await;
             launch_music_client(&config.executable_path, config.debugging_port)?;
         }
 

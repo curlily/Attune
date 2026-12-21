@@ -9,7 +9,7 @@
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "check:bridges": "node --check core/src/adapters/tidal.js && node --check core/src/adapters/spotify.js && node --check core/src/adapters/youtube_music.js && node --check core/src/adapters/apple_music.js && node --check core/src/adapters/matcher.js",
     "test": "node --test core/tests/matcher.test.mjs core/tests/tidal-bridge.test.mjs core/tests/spotify-bridge.test.mjs core/tests/youtube-music-bridge.test.mjs core/tests/apple-music-bridge.test.mjs tests/cover-size.test.mjs && npm run check:bridges",
-    "tauri": "tauri"
+    "tauri": "node scripts/tauri.mjs"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^6.2.4",

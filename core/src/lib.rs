@@ -3,6 +3,7 @@ mod error;
 pub mod bridge_controller;
 pub mod detect;
 pub mod network;
+pub mod ports;
 pub mod providers;
 pub mod session;
 pub mod structs;

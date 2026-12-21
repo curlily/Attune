@@ -1,12 +1,16 @@
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 
-// Tauri expects a fixed port and loads the built files from `dist`.
+// Node's environment, without pulling in all of Node's types.
+declare const process: { env: Record<string, string | undefined> };
+
+// Tauri loads the dev server from the port `npm run tauri dev` picked
+// (scripts/tauri.mjs; 1420 by default), and the built files from `dist`.
 export default defineConfig({
   plugins: [svelte()],
   clearScreen: false,
   server: {
-    port: 1420,
+    port: Number(process.env.VITE_PORT) || 1420,
     strictPort: true,
     watch: { ignored: ["**/src-tauri/**", "**/target/**", "**/core/**", "**/server/**", "**/protocol/**"] },
   },

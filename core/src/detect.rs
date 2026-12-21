@@ -7,12 +7,12 @@
 use std::{ffi::OsStr, path::Path};
 
 use serde::Serialize;
-use sysinfo::{ProcessRefreshKind, RefreshKind, System};
+use sysinfo::System;
 
 use crate::{
     Result,
     bridge_controller::music_client_running,
-    providers,
+    ports, providers,
     structs::{ProviderConfig, ProviderId},
 };
 
@@ -36,10 +36,7 @@ pub struct ProviderAvailability {
 
 /// Check every known provider.
 pub async fn detect_providers() -> Result<Vec<ProviderAvailability>> {
-    let system =
-        System::new_with_specifics(RefreshKind::nothing().with_processes(
-            ProcessRefreshKind::nothing().with_exe(sysinfo::UpdateKind::OnlyIfNotSet),
-        ));
+    let system = ports::processes();
     let configs = [
         providers::tidal()?,
         providers::spotify()?,
@@ -53,8 +50,10 @@ pub async fn detect_providers() -> Result<Vec<ProviderAvailability>> {
 async fn detect(system: &System, config: &ProviderConfig) -> ProviderAvailability {
     // A page in a browser: the browser running says nothing about the page.
     // It counts as running only once Attune's own window is up.
+    // Running with a debug port other than the usual one still counts.
+    let port = ports::running_port(system, config).unwrap_or(config.debugging_port);
     if config.browser.is_some() {
-        let ready = music_client_running(config.debugging_port, &config.page_url)
+        let ready = music_client_running(port, &config.page_url)
             .await
             .unwrap_or(false);
         return ProviderAvailability {
@@ -79,7 +78,7 @@ async fn detect(system: &System, config: &ProviderConfig) -> ProviderAvailabilit
     let running = system.processes_by_exact_name(exe_name).next().is_some();
     let installed = config.executable_path.is_file();
     let ready = running
-        && music_client_running(config.debugging_port, &config.page_url)
+        && music_client_running(port, &config.page_url)
             .await
             .unwrap_or(false);
 
