@@ -51,11 +51,11 @@ Attune works across services (TIDAL, Spotify, YouTube Music, Apple Music) by fol
 - **Name:** Attune.
 - **Personality:** playful and hobbyist, but clean and minimal. Never serious or corporate.
 - **Mark:** the cat is the core idea. Chosen and built 2026-12-20: a "Round Tomcat", one solid cat head drawn by hand, master in `src/lib/cat.ts`. Round, wide head; medium ears (shorter than the head is tall) with soft, leaf-shaped inner ears; soft oval eyes set low and tilted toward the small cat mouth; no shine in the eyes. Young and soft, never a mask (at tray size it must not read as the Hollow Knight). One cat, not two. Everything else is rendered from the master by `scripts/render-icons.mjs`.
-  - **States:** the window header shows the session's state as a looping animation, springy rather than linear: asleep, breathing, with Z's floating up (no session); smiling eyes, bobbing, an ear flicking (in sync); a set look, a soft squishy hop (catching up); shut eyes, ears tilted out, a lazy sway, an ear perking up (stepped out); squeezed > < eyes, ears back, a shudder now and then (out of sync). Without animation effects, the still face per state. The app icon, installer and site show the resting face (soft ovals).
+  - **States:** the window header shows the session's state as a looping animation, springy rather than linear: asleep, breathing, with Z's floating up (no session); smiling eyes, bobbing, an ear flicking (in sync); a set look, a soft squishy hop (catching up); shut eyes, ears tilted out, a lazy sway, an ear perking up (stepped out); squeezed > < eyes, ears back, a shudder now and then (out of sync). Without animation effects, the still face per state. The app icon and installer show the resting face (soft ovals); on the site the cat's face follows the conversation.
   - **Ears:** every ear shape is built from the same commands from the same base, so ears move by changing shape and never come off the head; inner ears always keep a rim.
   - **Tray:** the same drawing shrunk to each size (16, 20, 24, 32 px; not pixel art), picked by Windows' tray size, resting face; with a status mark the head shrinks into the upper right and the mark takes the lower left; dark version for light taskbars.
 - **Voice:** short and plain. Labels name the thing or say what happened ("Autoplay", "Skipped by Lily"). No feature explanations, no "click to…" hints.
-- **Promises:** no accounts, no tracking, free and open source (MIT).
+- **Promises:** no accounts, no tracking, free and open source (AGPL-3.0).
 - Not affiliated with TIDAL, Spotify, YouTube or Apple; the site says so.
 
 ## Evidence on Hand

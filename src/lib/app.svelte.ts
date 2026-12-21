@@ -315,7 +315,10 @@ class App {
   }
 
   async copyLink(at: string) {
-    await this.#copy(this.code && JOIN_PAGE + this.code, at);
+    // The page says who sent the invite (site/join.js).
+    const name = this.settings?.displayName;
+    const by = name ? `&by=${encodeURIComponent(name)}` : "";
+    await this.#copy(this.code && JOIN_PAGE + this.code + by, at);
   }
 
   async #copy(text: string | null, at: string) {

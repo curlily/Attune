@@ -36,14 +36,8 @@ YouTube Music has no desktop app, so Attune opens it in a window of an installed
 browser (Microsoft Edge, Google Chrome or Brave) with a browser profile of its
 own. Your normal browser windows and profile aren't touched.
 
-To listen with your account, sign in once before connecting:
-
-1. On the connect screen, choose **Sign in first** under YouTube Music.
-2. Sign in to your Google account in the window that opens, then close it.
-3. Choose **Open YouTube Music**. Attune remembers the sign-in from now on.
-
-The sign-in needs its own step because Google refuses sign-ins in the window
-Attune connects to. If that window was left open, connecting asks you to close it.
+Choose **Open** next to YouTube Music and sign in to your Google account in the
+window that opens; the sign-in is remembered. It also plays signed out.
 
 Without a subscription YouTube Music plays ads. During one, Attune steps out of
 the session and rejoins when it's over, so you may come back a little into the
@@ -54,7 +48,7 @@ song the others are hearing.
 Attune uses Apple Music's web player (music.apple.com), opened the same way as
 YouTube Music. The Windows app from the Microsoft Store can't be connected to.
 
-Choose **Open Apple Music** and sign in with your Apple ID in the window that
+Choose **Open** next to Apple Music and sign in with your Apple ID in the window that
 opens; the sign-in is remembered. Without a subscription (or signed out) Apple
 Music plays only previews: Attune then steps out, says so, and follows again once
 full songs play.
@@ -308,6 +302,11 @@ The download page is the static site in [`site/`](site/), published by
 [`pages.yml`](.github/workflows/pages.yml) when it changes. Its download button
 finds the latest installer through the GitHub API, falling back to the releases page.
 
+Its two demos are drawn in React in [`site-demo/`](site-demo/) and built into
+`site/demo.js`, which the page loads when one is asked for. After changing them, run
+`npm install` and `npm run build` in `site-demo/` and commit the result.
+
 ## License
 
-[MIT](LICENSE). The music services' names and logos belong to their owners.
+Copyright (C) 2026 Lily. Attune is free software under the
+[GNU Affero General Public License, version 3](LICENSE). The music services' names and logos belong to their owners.

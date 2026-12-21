@@ -4,7 +4,9 @@
 // keep their link to the releases page.
 (async () => {
   const buttons = document.querySelectorAll("[data-download]");
-  const info = document.getElementById("release-info");
+  // Without the installer's address they open the releases page, beside this
+  // one: an invite still needs its tab.
+  for (const button of buttons) button.target = "_blank";
   try {
     const response = await fetch("https://api.github.com/repos/curlily/Attune/releases/latest", {
       headers: { Accept: "application/vnd.github+json" },
@@ -17,10 +19,9 @@
     const size = (installer.size / 1024 / 1024).toFixed(1);
     for (const button of buttons) {
       button.href = installer.browser_download_url;
+      button.removeAttribute("target");
       button.title = `Attune ${version} · ${size} MB`;
     }
-    // The page may leave out the line for version details.
-    if (info) info.textContent = `Version ${version} · ${size} MB · Windows 10 and 11 · Free`;
   } catch {
     // Keep the link to the releases page.
   }

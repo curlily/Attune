@@ -4,133 +4,149 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Attune: listen together</title>
-  <meta name="description" content="Listen together across TIDAL, Spotify, YouTube Music and Apple Music. Everyone keeps their own music app; Attune keeps you in sync.">
-  <meta property="og:title" content="Attune: listen together">
-  <meta property="og:description" content="Friends on different music services, hearing the same song at the same moment.">
-  <meta property="og:image" content="assets/icon.png">
-  <meta name="theme-color" content="#111215">
+  <meta name="description" content="Listen together across TIDAL, Spotify, YouTube Music and Apple Music. Everyone stays in their own music app; Attune keeps you on the same song.">
+  <meta property="og:title" content="Listen together with Attune">
+  <meta property="og:description" content="Everyone stays in their own music app. Attune keeps you on the same song, at the same moment.">
+  <meta property="og:image" content="https://curlily.github.io/Attune/assets/icon.png">
+  <meta name="theme-color" content="#141416" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#fbfbfd" media="(prefers-color-scheme: light)">
   <link rel="icon" type="image/png" href="assets/icon.png">
+  <link rel="preload" href="assets/fonts/fredoka.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="style.css">
+  <script>
+    // Before the first paint: chat.js folds the answers away, and an invite
+    // (?join=, handled in join.js) opens with its own first message.
+    document.documentElement.classList.add("js");
+    if (/[?&]join=[a-hj-np-z]{4}(&|$)/i.test(location.search)) document.documentElement.classList.add("invited");
+  </script>
 </head>
 <body>
   <!-- The Attune cat, written by scripts/render-icons.mjs from its master,
        src/lib/cat.ts. -->
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <!-- cat --><symbol id="face" viewBox="6 9.5 88 88"><g class="cat"><mask id="face-cut" maskUnits="userSpaceOnUse" x="-20" y="-20" width="140" height="140"><rect x="-20" y="-20" width="140" height="140" fill="#fff"/><g fill="#000" stroke="#000" stroke-width="3.5" stroke-linejoin="round"><path class="ear-l" d="M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z" style="--ear:path('M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z');--flick:path('M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z')"/><path class="ear-r" d="M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z" style="--ear:path('M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z');--flick:path('M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z')"/></g><g class="eyes" fill="#000" stroke="#000"><ellipse cx="31" cy="65" rx="6.6" ry="8.8" transform="rotate(-12 31 65)"/><ellipse cx="69" cy="65" rx="6.6" ry="8.8" transform="rotate(12 69 65)"/></g><path d="M43 74q3.5 4 7 0q3.5 4 7 0" fill="none" stroke="#000" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></mask><g mask="url(#face-cut)" fill="currentColor"><path d="M50 31C75 31 92 43 92 63C92 81 74 89 50 89C26 89 8 81 8 63C8 43 25 31 50 31Z"/><path class="ear-l" d="M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z" style="--ear:path('M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z');--flick:path('M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z')"/><path class="ear-r" d="M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z" style="--ear:path('M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z');--flick:path('M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z')"/></g></g></symbol><!-- /cat -->
+    <!-- cat --><symbol id="cat-rest" viewBox="6 9.5 88 88"><g class="cat"><mask id="cut-rest" maskUnits="userSpaceOnUse" x="-20" y="-20" width="140" height="140"><rect x="-20" y="-20" width="140" height="140" fill="#fff"/><g fill="#000" stroke="#000" stroke-width="3.5" stroke-linejoin="round"><path class="ear-l" d="M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z" style="--ear:path('M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z');--flick:path('M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z');--tilt:path('M12 29C18 31.5 24 33.5 29.5 35C25.5 37 21.5 39.5 18 42C14.5 38 12.5 33.5 12 29Z')"/><path class="ear-r" d="M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z" style="--ear:path('M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z');--flick:path('M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z');--tilt:path('M88 29C82 31.5 76 33.5 70.5 35C74.5 37 78.5 39.5 82 42C85.5 38 87.5 33.5 88 29Z')"/></g><g class="eyes" fill="#000" stroke="#000"><ellipse cx="31" cy="65" rx="6.6" ry="8.8" transform="rotate(-12 31 65)"/><ellipse cx="69" cy="65" rx="6.6" ry="8.8" transform="rotate(12 69 65)"/></g><path d="M43 74q3.5 4 7 0q3.5 4 7 0" fill="none" stroke="#000" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></mask><g mask="url(#cut-rest)" fill="currentColor"><path d="M50 31C75 31 92 43 92 63C92 81 74 89 50 89C26 89 8 81 8 63C8 43 25 31 50 31Z"/><path class="ear-l" d="M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z" style="--ear:path('M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z');--flick:path('M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z');--tilt:path('M10 57C7 47 5 36 5.5 27C5.8 22.5 9 20.5 13 22.5C22 27 31 30 41 32L29 42Z')"/><path class="ear-r" d="M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z" style="--ear:path('M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z');--flick:path('M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z');--tilt:path('M90 57C93 47 95 36 94.5 27C94.2 22.5 91 20.5 87 22.5C78 27 69 30 59 32L71 42Z')"/></g></g></symbol><symbol id="cat-happy" viewBox="6 9.5 88 88"><g class="cat"><mask id="cut-happy" maskUnits="userSpaceOnUse" x="-20" y="-20" width="140" height="140"><rect x="-20" y="-20" width="140" height="140" fill="#fff"/><g fill="#000" stroke="#000" stroke-width="3.5" stroke-linejoin="round"><path class="ear-l" d="M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z" style="--ear:path('M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z');--flick:path('M12 29C18 31.5 24 33.5 29.5 35C25.5 37 21.5 39.5 18 42C14.5 38 12.5 33.5 12 29Z');--tilt:path('M12 29C18 31.5 24 33.5 29.5 35C25.5 37 21.5 39.5 18 42C14.5 38 12.5 33.5 12 29Z')"/><path class="ear-r" d="M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z" style="--ear:path('M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z');--flick:path('M88 29C82 31.5 76 33.5 70.5 35C74.5 37 78.5 39.5 82 42C85.5 38 87.5 33.5 88 29Z');--tilt:path('M88 29C82 31.5 76 33.5 70.5 35C74.5 37 78.5 39.5 82 42C85.5 38 87.5 33.5 88 29Z')"/></g><g class="eyes" fill="#000" stroke="#000"><path d="M23 64.5Q31 54.5 39 64.5" fill="none" stroke-width="5.5" stroke-linecap="round"/><path d="M61 64.5Q69 54.5 77 64.5" fill="none" stroke-width="5.5" stroke-linecap="round"/></g><path d="M43 74q3.5 4 7 0q3.5 4 7 0" fill="none" stroke="#000" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></mask><g mask="url(#cut-happy)" fill="currentColor"><path d="M50 31C75 31 92 43 92 63C92 81 74 89 50 89C26 89 8 81 8 63C8 43 25 31 50 31Z"/><path class="ear-l" d="M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z" style="--ear:path('M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z');--flick:path('M10 57C7 47 5 36 5.5 27C5.8 22.5 9 20.5 13 22.5C22 27 31 30 41 32L29 42Z');--tilt:path('M10 57C7 47 5 36 5.5 27C5.8 22.5 9 20.5 13 22.5C22 27 31 30 41 32L29 42Z')"/><path class="ear-r" d="M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z" style="--ear:path('M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z');--flick:path('M90 57C93 47 95 36 94.5 27C94.2 22.5 91 20.5 87 22.5C78 27 69 30 59 32L71 42Z');--tilt:path('M90 57C93 47 95 36 94.5 27C94.2 22.5 91 20.5 87 22.5C78 27 69 30 59 32L71 42Z')"/></g></g></symbol><symbol id="cat-hurry" viewBox="6 9.5 88 88"><g class="cat"><mask id="cut-hurry" maskUnits="userSpaceOnUse" x="-20" y="-20" width="140" height="140"><rect x="-20" y="-20" width="140" height="140" fill="#fff"/><g fill="#000" stroke="#000" stroke-width="3.5" stroke-linejoin="round"><path class="ear-l" d="M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z" style="--ear:path('M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z');--flick:path('M20 29.5C24.5 31.5 29 33.5 32 35.5C28 37 24.5 39 21.8 41.5C20.2 37.5 19.6 33.5 20 29.5Z');--tilt:path('M12 29C18 31.5 24 33.5 29.5 35C25.5 37 21.5 39.5 18 42C14.5 38 12.5 33.5 12 29Z')"/><path class="ear-r" d="M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z" style="--ear:path('M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z');--flick:path('M80 29.5C75.5 31.5 71 33.5 68 35.5C72 37 75.5 39 78.2 41.5C79.8 37.5 80.4 33.5 80 29.5Z');--tilt:path('M88 29C82 31.5 76 33.5 70.5 35C74.5 37 78.5 39.5 82 42C85.5 38 87.5 33.5 88 29Z')"/></g><g class="eyes" fill="#000" stroke="#000"><path d="M23.5 59L38 63.5C39 69 36 73.5 31 73.5C26 73.5 23 69 23.5 59Z"/><path d="M76.5 59L62 63.5C61 69 64 73.5 69 73.5C74 73.5 77 69 76.5 59Z"/></g><path d="M43 74q3.5 4 7 0q3.5 4 7 0" fill="none" stroke="#000" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/></mask><g mask="url(#cut-hurry)" fill="currentColor"><path d="M50 31C75 31 92 43 92 63C92 81 74 89 50 89C26 89 8 81 8 63C8 43 25 31 50 31Z"/><path class="ear-l" d="M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z" style="--ear:path('M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z');--flick:path('M10 56C9 45 10.5 33 14 23C15.5 18.5 19.5 17.5 23 20C30 25.5 36.5 29.5 43 33L30 40Z');--tilt:path('M10 57C7 47 5 36 5.5 27C5.8 22.5 9 20.5 13 22.5C22 27 31 30 41 32L29 42Z')"/><path class="ear-r" d="M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z" style="--ear:path('M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z');--flick:path('M90 56C91 45 89.5 33 86 23C84.5 18.5 80.5 17.5 77 20C70 25.5 63.5 29.5 57 33L70 40Z');--tilt:path('M90 57C93 47 95 36 94.5 27C94.2 22.5 91 20.5 87 22.5C78 27 69 30 59 32L71 42Z')"/></g></g></symbol><!-- /cat -->
   </svg>
 
-  <header class="nav wrap">
-    <a class="brand" href="./">
-      <span class="tile"><svg><use href="#face"/></svg></span>
-      Attune
-    </a>
-    <nav>
-      <a href="https://github.com/curlily/Attune">GitHub</a>
-    </nav>
+  <header class="nav">
+    <a class="brand" href="./"><svg class="attune-cat"><use href="#cat-rest"/></svg>Attune</a>
+    <a class="nav-link" href="https://github.com/curlily/Attune">GitHub</a>
   </header>
 
-  <main>
-    <!-- Shown by join.js for a ?join=<code> link (Discord's Listen along). -->
-    <section class="join wrap" id="join" hidden>
-      <div class="join-card">
-        <p class="join-eyebrow">Listen along</p>
-        <h2>Join session <span class="join-code" id="join-code"></span></h2>
-        <p class="join-status" id="join-status" aria-live="polite">Opening Attune…</p>
-        <div class="cta">
-          <a class="btn primary" id="join-open" href="attune://">Open in Attune</a>
-        </div>
-        <p class="fine">New to Attune? <a href="#download">Download it below</a> and install it, then come back here and choose
-          <strong>Open in Attune</strong>. You can also type the code into Attune's join box.</p>
-      </div>
-    </section>
-
-    <section class="hero wrap">
-      <div class="pitch">
-        <h1>Listen together, <span class="accent">whatever you stream on.</span></h1>
-        <p class="lede">
-          Attune syncs your music, so friends on different services hear the same song at the same moment. Everyone keeps using their own app.
-        </p>
-        <div class="cta">
-          <a class="btn primary" id="download" data-download href="https://github.com/curlily/Attune/releases/latest">
-            <svg class="win" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 2.3 6.5 1.4v6.2H0zm7.3-1L16 0v7.6H7.3zM0 8.4h6.5v6.2L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>
-            <span>Download for Windows</span>
-          </a>
+  <main class="thread" id="thread">
+    <!-- A plain visit: the problem, then Attune's answer. The people and the
+         song are invented. -->
+    <div class="opening" id="opening">
+      <div class="msg">
+        <span class="who spotify" style="--logo:url(assets/spotify.svg)"></span>
+        <div>
+          <b>Ellie</b>
+          <p>ok everyone play this right now</p>
+          <span class="song"><img src="assets/cover.svg" alt="" width="48" height="48"><span><strong>Midnight Static</strong>Paper Satellites</span></span>
         </div>
       </div>
-
-      <!-- A picture of the app's session view, drawn in HTML. -->
-      <div class="widget" aria-label="Attune's session view: three people on different services listening to the same song" role="img">
-        <div class="w-head">
-          <span class="w-logo"><svg><use href="#face"/></svg></span>
-          <strong>Session</strong>
-          <span class="w-code">KWPZ</span>
+      <div class="msg">
+        <span class="who tidal" style="--logo:url(assets/tidal.svg)"></span>
+        <div><b>Lily</b><p>that's a spotify link. i'm on tidal</p></div>
+      </div>
+      <div class="msg">
+        <span class="who youtube" style="--logo:url(assets/youtube-music.svg)"></span>
+        <div><b>Zoe</b><p>and i'm on youtube music, so</p></div>
+      </div>
+      <div class="msg reply">
+        <svg class="attune-cat live"><use href="#cat-happy"/></svg>
+        <div>
+          <b>Attune</b>
+          <h1>Listen together anyway.</h1>
+          <p class="lede">Everyone stays in their own music app. Attune keeps you all on the same song, at the same moment.</p>
         </div>
-        <div class="w-now">
-          <div class="w-cover"></div>
-          <div class="w-track">
-            <strong>Midnight Static</strong>
-            <span>Paper Satellites</span>
+      </div>
+    </div>
+
+    <!-- An invite: filled in by join.js. -->
+    <div class="invite" id="invite">
+      <div class="msg reply">
+        <svg class="attune-cat live" id="invite-cat"><use href="#cat-hurry"/></svg>
+        <div>
+          <b>Attune</b>
+          <h1 id="invite-title">You're invited to listen along.</h1>
+          <p class="tiles" id="invite-code"></p>
+          <div class="state" role="status">
+            <h2 id="invite-state"></h2>
+            <p id="invite-text"></p>
+          </div>
+          <div class="actions">
+            <a class="btn" id="invite-get" data-download href="https://github.com/curlily/Attune/releases/latest" hidden>
+              <svg class="win" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 2.3 6.5 1.4v6.2H0zm7.3-1L16 0v7.6H7.3zM0 8.4h6.5v6.2L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>Download for Windows</a>
+            <a class="btn" id="invite-open" href="attune://">Open in Attune</a>
+            <button class="btn" id="invite-copy" type="button" hidden>Copy link</button>
           </div>
         </div>
-        <div class="w-progress"><span></span></div>
-        <div class="w-times"><span>1:42</span><span>3:58</span></div>
-        <p class="w-label">Listening</p>
-        <ul class="w-people">
-          <li><span class="p-logo" style="--logo:url(assets/tidal.svg)"></span>Lily<em>TIDAL</em><i></i></li>
-          <li><span class="p-logo" style="--logo:url(assets/spotify.svg)"></span>Marine<em>Spotify</em><i></i></li>
-          <li><span class="p-logo" style="--logo:url(assets/youtube-music.svg)"></span>Zoe<em>Youtube Music</em><i></i></li>
-        </ul>
       </div>
+    </div>
+
+    <!-- The answers. Without scripts they're all here, in order; with them,
+         chat.js shows each one when it's asked for. -->
+    <section class="turn" id="what" data-ask="what's attune?" data-invite>
+      <h2>Listening together, on any music service.</h2>
+      <p>Everyone stays in their own music app. Attune keeps you all on the same song, at the same moment.</p>
     </section>
 
-    <section class="services wrap" aria-label="Supported music services">
-      <span><span class="p-logo" style="--logo:url(assets/tidal.svg)"></span>TIDAL</span>
-      <span><span class="p-logo" style="--logo:url(assets/spotify.svg)"></span>Spotify</span>
-      <span><span class="p-logo" style="--logo:url(assets/youtube-music.svg)"></span>YouTube Music</span>
-      <span><span class="p-logo" style="--logo:url(assets/apple-music.svg)"></span>Apple Music</span>
+    <section class="turn" id="how" data-ask="how does it work?">
+      <h2>One of you starts a session and shares the code.</h2>
+      <p>Four letters, or a link. Once you're in, play, pause, seek, skip or change the queue in your own app, and it happens for everyone.</p>
+      <figure class="demo code" data-demo="code" role="img" aria-label="Zoe types the code KWPZ in Attune and joins Lily and Ellie, who are listening to Midnight Static."></figure>
     </section>
 
-    <section class="how wrap" id="how">
-      <h2>How it works</h2>
-      <ol class="steps">
-        <li>
-          <span class="num">1</span>
-          <h3>Connect your music app</h3>
-          <p>Attune connects to the TIDAL or Spotify desktop app you already use. YouTube Music
-            and Apple Music open in a browser window of their own.</p>
-        </li>
-        <li>
-          <span class="num">2</span>
-          <h3>Start a session</h3>
-          <p>You get a four-letter code. Send it to your friends, or send a link that opens
-            Attune and joins straight away.</p>
-        </li>
-        <li>
-          <span class="num">3</span>
-          <h3>Hear the same thing</h3>
-          <p>Play, pause, seeking, skips and queue changes are mirrored to everyone, on
-            whichever service they're using.</p>
-        </li>
-      </ol>
+    <section class="turn" id="apps" data-ask="which apps?">
+      <h2>These four, in any mix.</h2>
+      <ul class="apps">
+        <li><span class="who tidal" style="--logo:url(assets/tidal.svg)"></span><span><strong>TIDAL</strong>Your desktop app</span></li>
+        <li><span class="who spotify" style="--logo:url(assets/spotify.svg)"></span><span><strong>Spotify</strong>Your desktop app</span></li>
+        <li><span class="who youtube" style="--logo:url(assets/youtube-music.svg)"></span><span><strong>YouTube Music</strong>In a window of its own</span></li>
+        <li><span class="who apple" style="--logo:url(assets/apple-music.svg)"></span><span><strong>Apple Music</strong>In a window of its own</span></li>
+      </ul>
+      <p>You each need what your service asks for to play full songs. Without a subscription, expect ads or short previews.</p>
     </section>
-    <section class="install wrap" id="install">
-      <h2>Installing</h2>
-      <ol>
-        <li>Download and run the installer. It installs for your account only.</li>
-        <li>Windows may say <q>Windows protected your PC</q>, because I'm just a dev and I don't have a certificate. Choose <strong>More info</strong>, then <strong>Run anyway</strong>.</li>
-        <li>Open your music app from Attune's connect screen, pick a name, and start or join a
-          session.</li>
-      </ol>
-      <p class="fine">Attune works with each service's own player, so you need whatever that
-        service needs to play full songs. Without an active subscription, you will get ad breaks or short song previews.</p>
+
+    <section class="turn" id="way" data-ask="will it be in my way?">
+      <h2>No. You'll forget it's there.</h2>
+      <p>Drag the window short and it's one row, or leave it in the tray. A small note can say who paused or skipped, even over a game. Clicks go straight through it, and it's optional: choose what it shows, when and where, or turn it off.</p>
+      <figure class="demo way" data-demo="way" role="img" aria-label="Attune's window is dragged short, down to one row, over a game. Later a small note says Paused by Lily."></figure>
+    </section>
+
+    <section class="turn" id="free" data-ask="is it free?">
+      <h2>Yes. No account and no tracking, either.</h2>
+      <p>It's a hobby project, and all of its code is <a href="https://github.com/curlily/Attune">on GitHub</a>.</p>
+    </section>
+
+    <section class="turn" id="safe" data-ask="is it safe?">
+      <h2>Yes, though Windows may warn you.</h2>
+      <p>I'm one developer without a paid certificate, so Windows doesn't know the installer. If it says <q>Windows protected your PC</q>, choose <strong>More info</strong>, then <strong>Run anyway</strong>. If you'd rather look first, <a href="https://github.com/curlily/Attune">read the code</a>.</p>
+    </section>
+
+    <section class="turn" id="mac" data-ask="mac or phone?">
+      <h2>Unfortunately only Windows, for now.</h2>
+      <p>Attune starts and controls the music apps on your PC, and so far I've only built that for Windows 10 and 11. Your friends need a Windows PC too.</p>
+      <button class="btn elsewhere" id="copy-page" type="button">Copy link for your PC</button>
+    </section>
+
+    <!-- Attune's own message once Download is pressed. -->
+    <section class="turn" id="downloaded">
+      <h2><span class="started">On its way. One thing before you open it.</span><span class="by-hand">Pick the file ending in -setup.exe.</span></h2>
+      <p>Windows may say <q>Windows protected your PC</q>, because I'm one developer without a paid certificate. Choose <strong>More info</strong>, then <strong>Run anyway</strong>.</p>
+      <p>Then connect your music app, pick a name, and start a session. See you in there.</p>
     </section>
   </main>
 
-  <footer class="wrap">
-    <span>Attune isn't affiliated with TIDAL, Spotify, YouTube or Apple.</span>
-    <a href="https://github.com/curlily/Attune">Source on GitHub</a>
-  </footer>
+  <footer class="foot">Attune isn't affiliated with TIDAL, Spotify, YouTube or Apple.</footer>
 
+  <div class="dock">
+    <nav class="asks" id="asks" aria-label="Questions"></nav>
+    <a class="btn" id="download" data-download href="https://github.com/curlily/Attune/releases/latest">
+      <svg class="win" viewBox="0 0 16 16" aria-hidden="true"><path d="M0 2.3 6.5 1.4v6.2H0zm7.3-1L16 0v7.6H7.3zM0 8.4h6.5v6.2L0 13.7zm7.3 0H16V16l-8.7-1.2z"/></svg>Download for Windows</a>
+  </div>
+
+  <script src="chat.js"></script>
   <script src="join.js"></script>
   <script src="download.js"></script>
 </body>

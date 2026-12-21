@@ -64,6 +64,13 @@ function bare(size, { marked = false } = {}) {
   );
 }
 
+/** The faces the site's chat uses, one symbol each. */
+function siteFaces() {
+  return ["rest", "happy", "hurry"]
+    .map((pose) => `<symbol id="cat-${pose}" viewBox="${viewBox()}">${catMarkup(pose, `cut-${pose}`)}</symbol>`)
+    .join("");
+}
+
 const work = mkdtempSync(join(tmpdir(), "attune-icons-"));
 
 /** Render an SVG document to a PNG with a transparent background. */
@@ -119,7 +126,7 @@ try {
   }
 
   // The page copies, as inline SVG in currentColor.
-  embed("site/index.html", `<symbol id="face" viewBox="${viewBox()}">${catMarkup("rest", "face-cut")}</symbol>`);
+  embed("site/index.html", siteFaces());
   embed(
     "src-tauri/installer/sidebar.html",
     `<svg class="face" viewBox="${viewBox()}" aria-hidden="true">${catMarkup("rest", "cat")}</svg>`,
