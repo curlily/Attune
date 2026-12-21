@@ -10,7 +10,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use tauri::{AppHandle, Emitter, Manager, Runtime, WebviewWindow, WindowEvent};
+use tauri::{AppHandle, Emitter, Manager, Runtime, Webview, WebviewWindow, WindowEvent};
 use tracing::warn;
 
 const MAIN: &str = "main";
@@ -22,10 +22,34 @@ const FOCUS_GRACE: Duration = Duration::from_millis(300);
 pub struct WindowState {
     pinned: AtomicBool,
     focus_lost_at: Mutex<Option<Instant>>,
+    /// The page was told it can't be seen (see [`set_page_shown`]).
+    page_hidden: AtomicBool,
 }
 
 fn main_window<R: Runtime>(app: &AppHandle<R>) -> Option<WebviewWindow<R>> {
     app.get_webview_window(MAIN)
+}
+
+/// Tell the page whether it can be seen. Hiding or minimising the window
+/// doesn't: WebView2 has to be told separately, and until it is, the page
+/// keeps drawing its animations at the screen's full rate for nobody.
+fn set_page_shown<R: Runtime>(app: &AppHandle<R>, shown: bool) {
+    let Some(window) = main_window(app) else {
+        return;
+    };
+    let hidden = &app.state::<WindowState>().page_hidden;
+    if hidden.swap(!shown, Ordering::SeqCst) == !shown {
+        return; // it knows
+    }
+    let page: &Webview<R> = window.as_ref();
+    if let Err(error) = if shown { page.show() } else { page.hide() } {
+        warn!(%error, shown, "Could not tell the page whether it is seen");
+    }
+}
+
+/// Attune starts in the tray: the window was never shown.
+pub fn start_hidden<R: Runtime>(app: &AppHandle<R>) {
+    set_page_shown(app, false);
 }
 
 /// Show and focus the window where it was, and let the page play its
@@ -37,6 +61,8 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) {
     if !window.is_visible().unwrap_or(false) {
         let _ = window.emit("window-shown", ());
     }
+    // Before the window, so it doesn't open empty.
+    set_page_shown(app, true);
     if let Err(error) = window
         .show()
         .and_then(|()| window.unminimize())
@@ -49,6 +75,7 @@ pub fn show<R: Runtime>(app: &AppHandle<R>) {
 pub fn hide<R: Runtime>(app: &AppHandle<R>) {
     if let Some(window) = main_window(app) {
         let _ = window.hide();
+        set_page_shown(app, false);
     }
 }
 
@@ -77,8 +104,8 @@ pub fn set_pinned<R: Runtime>(app: &AppHandle<R>, pinned: bool) {
     }
 }
 
-/// Window events: close hides to the tray; focus changes are noted for the
-/// tray toggle; theme changes recolour the tray icon.
+/// Window events: close hides to the tray; minimising pauses the page; focus
+/// changes are noted for the tray toggle; theme changes recolour the tray icon.
 pub fn on_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
     if window.label() != MAIN {
         return;
@@ -87,7 +114,11 @@ pub fn on_event<R: Runtime>(window: &tauri::Window<R>, event: &WindowEvent) {
     match event {
         WindowEvent::CloseRequested { api, .. } => {
             api.prevent_close();
-            let _ = window.hide();
+            hide(window.app_handle());
+        }
+        // Also sent when the window is minimised and restored.
+        WindowEvent::Resized(_) if window.is_visible().unwrap_or(false) => {
+            set_page_shown(window.app_handle(), !window.is_minimized().unwrap_or(false));
         }
         WindowEvent::Focused(focused) => {
             *lock(&state.focus_lost_at) = (!focused).then(Instant::now);

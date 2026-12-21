@@ -55,7 +55,36 @@
     if (!booping) return;
     const loop = (head: string) => svg?.querySelector(`${head} .cat`)?.getAnimations()[0];
     const [face, smile] = [loop(".pose"), loop(".smile")];
-    if (face && smile) smile.startTime = face.startTime;
+    if (face && smile) smile.currentTime = face.currentTime;
+  });
+
+  // The endless loops are drawn at 30 frames a second, not at the screen's
+  // rate: every frame repaints the whole masked drawing, which on a 170 Hz
+  // screen kept a quarter of a core busy for as long as the cat was shown.
+  // So they're held, and moved on by a timer. Read afresh each time, as a new
+  // pose or a boop starts new ones. The short one-off moves (a pop, a boop)
+  // still run at full rate.
+  const FRAME_MS = 1000 / 30;
+  $effect(() => {
+    if (!live || !svg) return;
+    const cat = svg;
+    let last = performance.now();
+    const timer = setInterval(() => {
+      const now = performance.now();
+      const passed = now - last;
+      last = now;
+      // All read before any is changed: reading one after changing another
+      // makes the browser work out the styles again each time.
+      const loops = cat
+        .getAnimations({ subtree: true })
+        .filter((animation) => animation.effect?.getTiming().iterations === Infinity)
+        .map((loop) => ({ loop, held: loop.playState === "paused", at: Number(loop.currentTime ?? 0) }));
+      for (const { loop, held, at } of loops) {
+        if (!held) loop.pause();
+        loop.currentTime = at + passed;
+      }
+    }, FRAME_MS);
+    return () => clearInterval(timer);
   });
 </script>
 

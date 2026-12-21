@@ -106,7 +106,9 @@ pub fn run() {
             links::handle(app.handle(), args.iter().map(String::as_str));
 
             let at_login = args.iter().any(|arg| arg == HIDDEN_ARG);
-            if !at_login {
+            if at_login {
+                window::start_hidden(app.handle());
+            } else {
                 window::show(app.handle());
             }
 
