@@ -137,11 +137,7 @@ impl BridgeController {
             // A page in the user's browser: open a window of our own and
             // never close the browser, which holds their other windows.
             config.debugging_port = ports::free_port(config.debugging_port).await;
-            launch_browser_page(
-                &config.executable_path,
-                browser,
-                Some(config.debugging_port),
-            )?;
+            launch_browser_page(&config.executable_path, browser, config.debugging_port)?;
         } else {
             // Not running, or running without the debug port: (re)start it
             // with the port. Interrupts playback once, when Attune first
@@ -926,33 +922,25 @@ fn launch_music_client(path: &Path, debugging_port: u16) -> Result<()> {
 }
 
 /// Open a provider's page as an app window of the browser, in the profile
-/// kept for it. Without a debug port the window is an ordinary one, which is
-/// what signing in needs: Google refuses sign-ins in a debugged browser.
-fn launch_browser_page(
-    path: &Path,
-    browser: &BrowserPage,
-    debugging_port: Option<u16>,
-) -> Result<()> {
+/// kept for it. The user signs in there; the profile remembers it.
+fn launch_browser_page(path: &Path, browser: &BrowserPage, debugging_port: u16) -> Result<()> {
     let launch_failed = |source| Error::LaunchFailed {
         path: path.to_path_buf(),
         source,
     };
     std::fs::create_dir_all(&browser.profile_dir).map_err(launch_failed)?;
 
-    let mut args = vec![format!("--user-data-dir={}", browser.profile_dir.display())];
-    if let Some(port) = debugging_port {
-        args.push(format!("--remote-debugging-port={port}"));
+    let args = [
+        format!("--user-data-dir={}", browser.profile_dir.display()),
+        format!("--remote-debugging-port={debugging_port}"),
         // Lets the session start playback without a click in the page.
-        args.push("--autoplay-policy=no-user-gesture-required".to_owned());
-    }
-    args.push("--no-first-run".to_owned());
-    args.push("--no-default-browser-check".to_owned());
-    args.push(format!("--app={}", browser.start_url));
+        "--autoplay-policy=no-user-gesture-required".to_owned(),
+        "--no-first-run".to_owned(),
+        "--no-default-browser-check".to_owned(),
+        format!("--app={}", browser.start_url),
+    ];
     spawn_outside_job(path, &args).map_err(launch_failed)?;
-    info!(
-        debugging = debugging_port.is_some(),
-        "Opened {} in a browser window", browser.start_url
-    );
+    info!("Opened {} in a browser window", browser.start_url);
     Ok(())
 }
 
@@ -1030,20 +1018,6 @@ fn spawn_outside_job(path: &Path, args: &[String]) -> std::io::Result<()> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map(drop)
-}
-
-/// Open the provider's page in an ordinary window of its browser profile,
-/// so the user can sign in. Does nothing for desktop apps.
-///
-/// Signing in has to happen here, once: Google blocks sign-ins in a
-/// browser that was started with a debug port. The window must be closed
-/// again before connecting, because a later launch would join it instead
-/// of starting with the debug port.
-pub fn open_sign_in_window(config: &ProviderConfig) -> Result<()> {
-    match &config.browser {
-        Some(browser) => launch_browser_page(&config.executable_path, browser, None),
-        None => Ok(()),
-    }
 }
 
 /// Whether something answers the CDP HTTP endpoint on `debugging_port`.

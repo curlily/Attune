@@ -24,19 +24,11 @@
     return () => clearInterval(timer);
   });
 
-  // Browser providers whose sign-in refuses the window Attune connects to
-  // (Google's does), so signing in is a step of its own. Apple's sign-in
-  // works in the connected window (verified by the user).
-  const SIGN_IN_FIRST = new Set<ProviderId>(["YoutubeMusic"]);
-
   // Where to get the desktop apps.
   const DOWNLOAD: Partial<Record<ProviderId, string>> = {
     Tidal: "https://tidal.com/download",
     Spotify: "https://www.spotify.com/download/windows/",
   };
-
-  const needsSignInStep = (provider: ProviderAvailability) =>
-    SIGN_IN_FIRST.has(provider.id) && provider.inBrowser && provider.installed && !provider.ready;
 
   function describe(provider: ProviderAvailability): { state: string; note?: string; action?: string } {
     if (provider.id === app.connected) return { state: "Connected", action: "Keep" };
@@ -55,15 +47,6 @@
       };
     if (provider.installed) return { state: "Not open", action: "Open" };
     return { state: "Not installed" };
-  }
-
-  async function signIn(id: ProviderId) {
-    error = null;
-    try {
-      await api.openProviderSignIn(id);
-    } catch (failure) {
-      error = { id, text: errorText(failure) };
-    }
   }
 
   /** Back to the lobby with the app that's still connected. */
@@ -152,9 +135,6 @@
           <span class="name">{provider.displayName}</span>
           <span class="state" class:ok={provider.ready || connected}><Swap value={info.state}>{info.state}</Swap></span>
         </span>
-        {#if needsSignInStep(provider)}
-          <button class="btn" disabled={busy !== null} onclick={() => signIn(provider.id)}>Sign in</button>
-        {/if}
         {#if info.action}
           <button
             class="btn"
@@ -182,9 +162,6 @@
       </div>
       {#if info.note}
         <p class="note" transition:fold>{info.note}</p>
-      {/if}
-      {#if needsSignInStep(provider)}
-        <p class="note" transition:fold>Sign in first, then close that window.</p>
       {/if}
       {#if error?.id === provider.id}
         <p class="error-text" role="alert" transition:fold>{error.text}</p>

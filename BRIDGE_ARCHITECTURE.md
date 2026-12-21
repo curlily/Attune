@@ -140,7 +140,7 @@ An app whose autoplay is on but doesn't count (a listener's, or the host's when 
 
 ## YouTube Music adapter notes
 
-`core/src/adapters/youtube_music.js` runs in music.youtube.com, opened in a Chromium browser. The page's script names are generated and its code is minified, so the adapter depends on neither. It reaches everything from the `ytmusic-player-bar` and `ytmusic-app` elements (all verified live, details and the one-time sign-in in [PROVIDER_ADAPTERS.md](PROVIDER_ADAPTERS.md)):
+`core/src/adapters/youtube_music.js` runs in music.youtube.com, opened in a Chromium browser. The page's script names are generated and its code is minified, so the adapter depends on neither. It reaches everything from the `ytmusic-player-bar` and `ytmusic-app` elements (all verified live, details and signing in are in [PROVIDER_ADAPTERS.md](PROVIDER_ADAPTERS.md)):
 
 - The app's Redux store for the queue, by action name: `UPDATE_ITEMS` (replace everything after the current item), `CLEAR`, `ADD_ITEMS`, and `SET_REPEAT` for the neutral state (`queue.autoplay` is only read).
 - The queue service's `selectQueueItem` to make an item current and start it.

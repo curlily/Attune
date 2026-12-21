@@ -29,8 +29,8 @@ pub struct ProviderAvailability {
     pub ready: bool,
     /// Why Attune can't use this install, if it can't (shown as is).
     pub unsupported: Option<String>,
-    /// A website in a browser window Attune opens itself. Signing in to it
-    /// is a separate, one-time step (see `open_sign_in_window`).
+    /// A website in a browser window Attune opens itself. The user signs in
+    /// to it there, once.
     pub in_browser: bool,
 }
 

@@ -50,8 +50,7 @@ pub enum Error {
     ProcessStillRunning { exe: String, timeout_secs: u64 },
 
     /// The provider's browser window didn't come up with the debug port.
-    /// Usually a window of the same profile is already open without it
-    /// (e.g. the one used for signing in).
+    /// Usually a window of the same profile is already open without it.
     #[error(
         "{name} didn't open in a window Attune can connect to. Close every {name} window Attune opened and try again."
     )]

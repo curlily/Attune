@@ -538,13 +538,13 @@ YouTube Music has no desktop app. Attune opens it as an app window of an install
 Chromium browser (Edge, Chrome or Brave), in a browser profile kept only for this
 (`%LOCALAPPDATA%\Attune\YouTubeMusicProfile`, or `ATTUNE_YOUTUBE_MUSIC_PROFILE`).
 
-1. **Sign in first, in a window without the debug port.** Google refuses sign-ins in a
-   browser started with a debug port (verified live by the user). The connect screen's
-   "Sign in first" button opens the same profile without it.
-2. **Close that window.** While it is open, a new launch joins it and gets no debug port.
-   Attune then reports that it couldn't connect to the window.
-3. **Connect.** Attune starts the window with the debug port; the sign-in is remembered in
-   the profile.
+**Signing in** happens in the window Attune opens, debug port and all; the profile remembers
+it. In November 2026 Google refused sign-ins there (seen by the user), so the connect screen
+had a separate "Sign in first" window without the port. On 2026-12-21 the user could sign in
+in the debugged window, so that step was removed. Why it changed isn't known: if Google
+refuses again, sign in once by running the command below without `--remote-debugging-port`,
+then close that window. While such a window is open, a new launch joins it and gets no debug
+port, and Attune reports that it couldn't connect.
 
 Signing in is optional: the page also plays signed out. The launch command is
 
@@ -778,8 +778,7 @@ selecting another song 0.9–1.7 s.
 8. **Podcasts and uploads** in the queue weren't tested.
 9. **Other browsers:** only Edge was tested. Chrome and Brave take the same flags.
 10. **Not done yet:** a session with TIDAL (one with Spotify was run live, `live_pair`), launching the
-    browser from Attune (the code path exists, the test used a window started by hand),
-    and the connect screen's sign-in button in the running app.
+    browser from Attune (the code path exists, the test used a window started by hand).
 
 ## 5. Apple Music
 
@@ -813,8 +812,7 @@ first and can't be used:
 As for YouTube Music: Attune opens music.apple.com as an app window of an installed
 Chromium browser, in a profile kept only for this (`%LOCALAPPDATA%\Attune\AppleMusicProfile`,
 or `ATTUNE_APPLE_MUSIC_PROFILE`), on debug port `9225`. **Apple's sign-in works in the
-debugged window** (verified live by the user), so unlike YouTube Music there is no separate
-"Sign in first" step: the connect screen offers it only for YouTube Music.
+debugged window** (verified live by the user).
 
 Without a subscription (or signed out) the web player plays only 90-second previews
 (`currentPlaybackDuration` 90, audio from `audio-ssl.itunes.apple.com/…/AudioPreview…`), and

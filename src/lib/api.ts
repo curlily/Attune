@@ -213,8 +213,6 @@ export const api = {
 
   getProviders: () => invoke<ProviderOverview>("get_providers"),
   connectProvider: (id: ProviderId) => invoke<void>("connect_provider", { id }),
-  /** Open a browser-based service in an ordinary window, for signing in. */
-  openProviderSignIn: (id: ProviderId) => invoke<void>("open_provider_sign_in", { id }),
   disconnectProvider: () => invoke<void>("disconnect_provider"),
   /** Cover art of what the connected app is playing, if it has one. */
   coverUrl: async () => (await invoke<PlayState>("get_playstate")).track?.cover_url ?? null,

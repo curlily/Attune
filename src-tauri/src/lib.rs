@@ -37,7 +37,6 @@ pub fn run() {
         updates::skip_update,
         commands::playback::get_providers,
         commands::playback::connect_provider,
-        commands::playback::open_provider_sign_in,
         commands::playback::disconnect_provider,
         commands::playback::get_playstate,
         commands::playback::get_session_state,
