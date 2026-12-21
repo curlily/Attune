@@ -2,7 +2,7 @@
   "name": "attune",
   "private": true,
   "license": "AGPL-3.0-only",
-  "version": "0.1.15",
+  "version": "1.0.0",
   "type": "module",
   "scripts": {
     "dev": "vite",
