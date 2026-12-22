@@ -23,7 +23,7 @@ const DURATION_MS = 180_000;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 /**
- * A model of Spotify's player as observed live (see PROVIDER_ADAPTERS.md):
+ * A model of Spotify's player as observed live:
  * - the state only changes with an `update` event, a moment after a call,
  * - the queue is written as a whole against a revision,
  * - the state lists at most 50 upcoming items,

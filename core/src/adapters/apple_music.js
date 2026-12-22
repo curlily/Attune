@@ -9,8 +9,7 @@
  * playback, events, the catalog API), so this adapter needs far fewer
  * private details than the others. The few it uses (`queue.remove`,
  * `queue._queueItems`, the `<audio id="apple-music-player">` element) are
- * checked before use. What was observed live is collected in
- * PROVIDER_ADAPTERS.md.
+ * checked before use.
  */
 (async () => {
     "use strict";

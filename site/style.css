@@ -1,5 +1,5 @@
 /* Attune's download page: a group chat. Colours, fonts and shapes follow the
-   app (src/app.css, DESIGN.md). */
+   app (src/app.css). */
 @font-face{font-family:Fredoka;src:url(assets/fonts/fredoka.woff2) format("woff2");font-weight:300 700;font-display:swap}
 @font-face{font-family:Nunito;src:url(assets/fonts/nunito.woff2) format("woff2");font-weight:200 1000;font-display:swap}
 

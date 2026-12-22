@@ -47,8 +47,7 @@ function catalogSong(id) {
 class MKError extends Error {}
 
 /**
- * A model of MusicKit JS v3 in music.apple.com as observed live (see
- * PROVIDER_ADAPTERS.md):
+ * A model of MusicKit JS v3 in music.apple.com as observed live:
  * - `setQueue` puts a new queue object in place, with new item objects;
  *   one ID it can't find fails the whole call and changes nothing,
  * - `setQueue` without playing loads nothing (`position` -1), and a seek

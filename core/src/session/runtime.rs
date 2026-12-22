@@ -110,7 +110,7 @@ const MAX_CATCH_UP_MS: u64 = 10_000;
 const LOAD_NOW: usize = 8;
 /// How often the music app's position is compared with the session's.
 /// Adapters don't take a position read while buffering for a seek (it
-/// threw everyone back, see PROVIDER_ADAPTERS.md), so a player that
+/// threw everyone back), so a player that
 /// buffered on a slow connection stayed seconds behind, shown in sync.
 const DRIFT_CHECK_EVERY: Duration = Duration::from_secs(1);
 /// Further off than this counts as out of step. Above the protocol's

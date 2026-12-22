@@ -17,8 +17,7 @@
  * its parts (the song's name, featured artists, version, subtitle, video
  * tags), so "Hotel California - 2013 Remaster", "Hotel California" and
  * "Hotel California (Official Video)" are one song, while "(Live)" or
- * "(Remix)" is another recording and never matches the original. What was
- * observed live is collected in PROVIDER_ADAPTERS.md.
+ * "(Remix)" is another recording and never matches the original.
  */
 globalThis.__ATTUNE_MATCHER__ = (() => {
     "use strict";

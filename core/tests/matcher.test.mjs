@@ -16,7 +16,7 @@ async function loadMatcher() {
 const matcher = await loadMatcher();
 const song = (title, artists, extra = {}) => ({ title, artists, ...extra });
 
-// Each pair was seen live (see PROVIDER_ADAPTERS.md): the same recording
+// Each pair was seen live: the same recording
 // named differently on two services.
 const SAME = [
     ["remaster tag after a dash", song("Hotel California - 2013 Remaster", ["Eagles"]), song("Hotel California", ["Eagles"])],

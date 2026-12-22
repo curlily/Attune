@@ -163,10 +163,6 @@ code, but no rejoin secrets or server address.
 | `server/` (`attune-server`) | `attune-relay` as a native WebSocket server, for local use and tests. |
 | `src-tauri/`, `src/` | The Tauri desktop app: commands, settings, tray, overlay and Discord (Rust); the UI (Svelte 5 + Vite). |
 
-[BRIDGE_ARCHITECTURE.md](BRIDGE_ARCHITECTURE.md) explains the provider bridge,
-[PROVIDER_ADAPTERS.md](PROVIDER_ADAPTERS.md) what's known about each music app's
-internals, and [LIVE_TESTS.md](LIVE_TESTS.md) the tests against real music apps.
-
 ### Checks
 
 ```sh

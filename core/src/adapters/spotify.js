@@ -4,8 +4,7 @@
  * This script runs inside Spotify's renderer. All Spotify implementation
  * details stay here; Rust only talks to the shared bridge contract.
  * Everything used below is private to Spotify and may change between
- * releases, so each dependency is checked before it is used. What was
- * observed live (Spotify 1.3.8) is collected in PROVIDER_ADAPTERS.md.
+ * releases, so each dependency is checked before it is used.
  */
 (async () => {
     "use strict";

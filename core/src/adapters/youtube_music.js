@@ -9,7 +9,6 @@
  * elements with fixed tag names (`ytmusic-app`, `ytmusic-player-bar`),
  * their named properties, and the action names of the app's Redux store.
  * These are private and may change, so each one is checked before use.
- * What was observed live is collected in PROVIDER_ADAPTERS.md.
  */
 (async () => {
     "use strict";

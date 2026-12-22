@@ -1,4 +1,4 @@
-// Attune's motion, in one place (DESIGN.md, Motion). Svelte's transitions
+// Attune's motion, in one place. Svelte's transitions
 // run as Web Animations, which the reduced-motion rule in app.css doesn't
 // reach: with Windows' "Animation effects" off, movement here becomes a
 // short fade or nothing.

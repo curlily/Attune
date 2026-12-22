@@ -40,3 +40,11 @@ dist-ssr
 /.agents/
 /.impeccable/
 /skills-lock.json
+
+# Working notes (kept out of the public repo)
+/BRIDGE_ARCHITECTURE.md
+/DESIGN.md
+/LIVE_TESTS.md
+/PRODUCT.md
+/PROVIDER_ADAPTERS.md
+/site-demo/REHEARSAL.md

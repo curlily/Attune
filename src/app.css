@@ -1,4 +1,4 @@
-/* Design tokens: the "Apple, refined" direction (DESIGN.md). Clean
+/* Design tokens: the "Apple, refined" direction. Clean
    neutrals, one violet accent, big soft radii. Text colours keep 4.5:1
    (WCAG AA) on the backgrounds they're used on, with every accent in
    lib/theme.ts; --text-3 only on --bg and --surface-1. */
@@ -52,7 +52,7 @@
   --font-display: "Fredoka Variable", "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
 
-  /* Motion (DESIGN.md; the same curves are in lib/motion.ts): answers to a
+  /* Motion (the same curves are in lib/motion.ts): answers to a
      press, things arriving, things going from place to place, and a little
      overshoot for small marks only. */
   --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);

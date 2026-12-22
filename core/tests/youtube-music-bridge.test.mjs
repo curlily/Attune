@@ -75,7 +75,7 @@ function queueItem(videoId) {
 const numberOf = item => item.playlistPanelVideoRenderer.navigationEndpoint.watchEndpoint.index;
 
 /**
- * A model of YouTube Music as observed live (see PROVIDER_ADAPTERS.md):
+ * A model of YouTube Music as observed live:
  * - the queue lives in a store, and the player follows it,
  * - queue numbers start again from 0 after a clear,
  * - `selectedItemIndex` is left behind when the queue is replaced,
