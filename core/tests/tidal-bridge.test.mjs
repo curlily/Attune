@@ -411,7 +411,7 @@ function createStore() {
     return store;
 }
 
-async function loadAdapter({ store = createStore(), withOpenApi = true, localStorage } = {}) {
+async function loadAdapter({ store = createStore(), withOpenApi = true, localStorage, nativePlayer } = {}) {
     const events = [];
     const context = { observerDisconnected: false };
     let randomId = 0;
@@ -432,7 +432,7 @@ async function loadAdapter({ store = createStore(), withOpenApi = true, localSto
     function getPosition() { return sdk.activePlayer?.getPosition() ?? 0; }
 
     const vmContext = vm.createContext({
-        window: {},
+        window: nativePlayer ? { NativePlayerComponent: { Player: () => nativePlayer } } : {},
         document: { querySelectorAll: () => [] },
         performance: {
             now: () => Date.now(),
@@ -540,6 +540,36 @@ test("TIDAL is kept from resuming by itself after the attach reload", async () =
     assert.deepEqual(JSON.parse(storage.items.get("_TIDAL_123playerState")), { ...saved, currentlyPlaying: false });
     assert.equal(JSON.parse(storage.items.get("_TIDAL_456playerState")).currentlyPlaying, false);
     assert.equal(JSON.parse(storage.items.get("unrelated")).currentlyPlaying, true);
+});
+
+test("TIDAL's player is silenced before the reloaded page starts, and plays on once settled", async () => {
+    const saved = { currentlyPlaying: true, mediaId: "101", mediaTimestamp: 42.5, mediaType: "track" };
+    for (const [age, resumes] of [[50, true], [60_000, false]]) {
+        const store = createStore();
+        store.dispatch({ type: "playbackControls/PAUSE" });
+        const calls = [];
+        const nativePlayer = {
+            // Before TIDAL's store is looked for, and so before its player.
+            pause: () => calls.push(["pause", store.getState().playbackControls.playbackState]),
+            setVolume: volume => calls.push(["volume", volume]),
+        };
+        const localStorage = memoryStorage({
+            "_TIDAL_123playerState": JSON.stringify({ ...saved, setTime: Date.now() - age }),
+        });
+        const { bridge, events } = await loadAdapter({ store, localStorage, nativePlayer });
+        assert.deepEqual(calls.map(([name]) => name), ["pause"]);
+        events.length = 0;
+
+        await bridge.settle({ pause: true });
+        assert.equal(bridge.getState().playback.isPlaying, resumes);
+        await sleep(STORE_EVENT_SETTLE_MS);
+        assert.deepEqual(operations(events), [], "not the user's doing");
+
+        // Only the reload's own interruption is made up for.
+        await bridge.settle({ pause: true });
+        assert.equal(bridge.getState().playback.isPlaying, false);
+        await bridge.dispose();
+    }
 });
 
 test("a queue Attune loaded survives TIDAL's next page load", async () => {

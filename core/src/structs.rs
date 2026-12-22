@@ -41,6 +41,8 @@ pub struct ProviderConfig {
     /// Dedicated loopback CDP port for this provider process.
     pub debugging_port: u16,
     pub bridge_script: String,
+    /// Run in the page just before the reload Attune attaches with.
+    pub before_reload: Option<&'static str>,
     /// Set when the provider is a website in a browser rather than a
     /// desktop app of its own.
     pub browser: Option<BrowserPage>,

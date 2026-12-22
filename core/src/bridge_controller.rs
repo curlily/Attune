@@ -31,7 +31,7 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use sysinfo::System;
 use tokio::sync::broadcast;
-use tokio::time::sleep;
+use tokio::time::{sleep, timeout};
 use tracing::{debug, error, info, warn};
 
 use crate::{
@@ -117,6 +117,8 @@ const WATCH_MISSES: u32 = 2;
 /// How long a browser that runs without the provider's page gets to bring it
 /// back (e.g. mid-reload) before the page is opened again.
 const PAGE_RETURN_TIMEOUT: Duration = Duration::from_secs(3);
+/// How long the page may take over `ProviderConfig::before_reload`.
+const BEFORE_RELOAD_TIMEOUT: Duration = Duration::from_secs(1);
 /// While waiting for the page: the browser counts as closed once its debug
 /// port has stopped answering for this long,
 const PORT_GONE_AFTER: Duration = Duration::from_secs(2);
@@ -257,9 +259,9 @@ impl BridgeController {
             Err(error) => return Err(error),
         }
 
-        // Attaching reloaded the app: let it finish restoring itself, then
-        // pause, so nothing starts from an auto-resume. Not fatal: the
-        // runtime settles again before relying on the state.
+        // Attaching reloaded the app: let it finish restoring itself, so
+        // none of that looks like the user's doing. Not fatal: the runtime
+        // settles again before relying on the state.
         if let Err(error) = self.settle().await {
             warn!(%error, "Settling the music client after attaching failed");
         }
@@ -272,7 +274,8 @@ impl BridgeController {
     }
 
     /// Wait for the app to finish restoring itself after the attach reload,
-    /// then pause it and keep it paused (see the adapter's `settle`).
+    /// then pause it and keep it paused. TIDAL plays on instead if the reload
+    /// interrupted it (see the adapters' `settle`).
     pub async fn settle(&self) -> Result<()> {
         self.call_protocol("settle", &[json!({ "pause": true })])
             .await
@@ -590,6 +593,15 @@ impl BridgeController {
 
             warn!("All browser event streams ended");
         });
+
+        if let Some(script) = self.config.before_reload {
+            // Best effort: a page that doesn't answer is reloaded anyway.
+            match timeout(BEFORE_RELOAD_TIMEOUT, self.eval_value(script)).await {
+                Ok(Ok(_)) => {}
+                Ok(Err(error)) => warn!(%error, "Preparing the page for its reload failed"),
+                Err(_) => warn!("Preparing the page for its reload timed out"),
+            }
+        }
 
         // Use the raw CDP reload command rather than Page::reload(), which
         // also performs chromiumoxide's navigation wait. The init script

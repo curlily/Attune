@@ -42,9 +42,16 @@ pub fn spotify() -> Result<ProviderConfig> {
         page_url: "xpui.app.spotify.com".to_owned(),
         debugging_port: SPOTIFY_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/spotify.js")),
+        before_reload: None,
         browser: None,
     })
 }
+
+/// TIDAL saves what is playing, and where, when its window is shown or hidden.
+/// A reload counts as that only while the window is visible: a hidden TIDAL
+/// came back at an old position, and nothing said it had been playing
+/// (verified live, 2.49). So have it save now.
+const TIDAL_BEFORE_RELOAD: &str = "document.dispatchEvent(new Event('visibilitychange'))";
 
 pub fn tidal() -> Result<ProviderConfig> {
     Ok(ProviderConfig {
@@ -54,6 +61,7 @@ pub fn tidal() -> Result<ProviderConfig> {
         page_url: "desktop.tidal.com".to_owned(),
         debugging_port: TIDAL_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/tidal.js")),
+        before_reload: Some(TIDAL_BEFORE_RELOAD),
         browser: None,
     })
 }
@@ -69,6 +77,7 @@ pub fn youtube_music() -> Result<ProviderConfig> {
         page_url: "music.youtube.com".to_owned(),
         debugging_port: YOUTUBE_MUSIC_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/youtube_music.js")),
+        before_reload: None,
         browser: Some(BrowserPage {
             start_url: "https://music.youtube.com".to_owned(),
             profile_dir: profile_dir(YOUTUBE_MUSIC_PROFILE_ENV, YOUTUBE_MUSIC_PROFILE, browser)?,
@@ -89,6 +98,7 @@ pub fn apple_music() -> Result<ProviderConfig> {
         page_url: "music.apple.com".to_owned(),
         debugging_port: APPLE_MUSIC_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/apple_music.js")),
+        before_reload: None,
         browser: Some(BrowserPage {
             start_url: "https://music.apple.com".to_owned(),
             profile_dir: profile_dir(APPLE_MUSIC_PROFILE_ENV, APPLE_MUSIC_PROFILE, browser)?,

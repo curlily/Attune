@@ -35,6 +35,8 @@
     const SETTLE_EMPTY_MS = 3_000;
     // A pause after the restore must hold this long (a late auto-resume).
     const SETTLE_PAUSED_MS = 1_500;
+    // TIDAL resumes a saved play state only up to this age; so does `settle`.
+    const RESTORE_MAX_AGE_MS = 15_000;
     // TIDAL's repeat modes: off, all, one.
     const REPEAT_OFF = 0;
     // Local changes are ignored this long after applying a remote change, to
@@ -47,8 +49,6 @@
     const OWN_AUTOPLAY_SLACK_MS = 8_000;
     const SOURCE_CONTEXT = { id: null, type: "UNKNOWN" };
 
-    keepRestorePaused();
-
     // A page can be reloaded or the init script can be evaluated more than
     // once. Reuse a compatible installation instead of subscribing twice.
     const existingBridge = window[BRIDGE_KEY];
@@ -56,32 +56,49 @@
         existingBridge.sendEvent("Ready");
         return existingBridge;
     }
+
+    // No working bridge: the page is just starting. Whether its reload
+    // interrupted the music: `settle` then plays on.
+    let resumeAfterRestore = silenceReload();
+
     if (typeof existingBridge?.dispose === "function") {
         await existingBridge.dispose();
     }
 
     /**
-     * Attaching reloads TIDAL. On the way out TIDAL saves whether it was
-     * playing (`_TIDAL_<user>playerState`), and once it has started again it
-     * resumes if it was, less than 15 s ago. Its native player starts at
-     * full volume and gets the user's volume only once the stream has
-     * started, so that resume was heard loud for a moment before `settle`
-     * paused it (verified live, TIDAL 2.48, volume 2 of 100). This runs
-     * before TIDAL's own scripts: with the saved state marked paused, TIDAL
-     * loads the song where it was, paused, and nothing sounds.
+     * Attaching reloads TIDAL, but its sound comes from a process of its own
+     * (TIDALPlayer.exe) that plays on meanwhile. The new page's player sets
+     * that to full volume as it's created, and the user's volume only comes
+     * with the next song it plays: the music was loud for up to 2 s, until
+     * the restored song was loaded (from TIDAL's player.log, 2.49).
+     *
+     * This runs before TIDAL's own scripts, so its pause arrives first.
+     * TIDAL also saved whether it was playing (`_TIDAL_<user>playerState`,
+     * see `TIDAL_BEFORE_RELOAD` in providers.rs) and would resume by itself;
+     * marked paused, it only loads the song where it was. Returns whether
+     * it was playing.
      */
-    function keepRestorePaused() {
+    function silenceReload() {
+        try {
+            window.NativePlayerComponent?.Player().pause();
+        } catch {
+            // Not TIDAL's shape: `settle` still takes over.
+        }
+        let wasPlaying = false;
         try {
             for (let index = 0; index < localStorage.length; index++) {
                 const key = localStorage.key(index);
                 if (!key || !/^_TIDAL_.*playerState$/.test(key)) continue;
                 const saved = JSON.parse(localStorage.getItem(key) ?? "null");
                 if (saved?.currentlyPlaying !== true) continue;
+                // Another account's, or from long ago, isn't this reload's.
+                if (Date.now() - saved.setTime < RESTORE_MAX_AGE_MS) wasPlaying = true;
                 localStorage.setItem(key, JSON.stringify({ ...saved, currentlyPlaying: false }));
             }
         } catch {
             // No storage, or not TIDAL's shape: `settle` still pauses.
         }
+        return wasPlaying;
     }
 
     // ---------------------------------------------------------------------
@@ -1413,13 +1430,12 @@
 
     /**
      * After attaching (which reloads TIDAL), wait for TIDAL to finish
-     * restoring itself, then pause and keep it paused.
+     * restoring itself, then play on if the reload interrupted the music
+     * (see `silenceReload`), or else pause and keep it paused.
      *
      * Verified live: after the reload TIDAL reports an empty queue, restores
      * its queue, then resumes playback by itself. All of that looks like the
-     * user's doing, and a resume would start any jam created from this state.
-     * Pausing gives every session a deliberate starting point; the reload has
-     * interrupted the music anyway.
+     * user's doing, so nothing is reported until this is done.
      */
     async function settle({ pause = true } = {}) {
         suppressLocalChangesUntil = Date.now() + SETTLE_TIMEOUT_MS + REMOTE_CHANGE_SUPPRESSION_MS;
@@ -1438,7 +1454,11 @@
             if (Date.now() - unchangedSince >= (empty ? SETTLE_EMPTY_MS : SETTLE_STABLE_MS)) break;
             await new Promise(resolve => setTimeout(resolve, TRACK_START_POLL_MS));
         }
-        if (pause) {
+        const resume = resumeAfterRestore && store.getState()?.playbackControls?.mediaProduct != null;
+        resumeAfterRestore = false;
+        if (resume) {
+            await applyOperation({ type: "playback.setPlaying", isPlaying: true });
+        } else if (pause) {
             await holdUntil({
                 timeoutMs: TRACK_START_TIMEOUT_MS,
                 stableMs: SETTLE_PAUSED_MS,
