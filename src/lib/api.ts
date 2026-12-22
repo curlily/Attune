@@ -47,8 +47,8 @@ export interface Settings {
 
 export type Corner = "topLeft" | "topRight" | "bottomLeft" | "bottomRight";
 /** fullScreen: only over a full-screen app or game; hidden: also whenever
- *  Attune's window is in the tray or minimised; always: everywhere but
- *  over Attune itself. */
+ *  Attune's window is in the tray or minimised; always: everywhere,
+ *  Attune included. */
 export type ShowWhen = "fullScreen" | "hidden" | "always";
 
 /** The small notification drawn over other apps and games. */

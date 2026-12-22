@@ -10,7 +10,7 @@ use crate::settings::Corner;
 /// What the user is looking at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Foreground {
-    /// Attune's own window: it shows everything itself.
+    /// Attune's own window.
     Attune,
     /// A full-screen app or game (exclusive, or a borderless window that
     /// covers its monitor).

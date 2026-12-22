@@ -269,12 +269,14 @@ pub fn label_notice(notice: &Notice) -> Option<Flash> {
 /// Whether to draw over what's in front right now. `attune_shown`: the
 /// main window is open (not in the tray or minimised).
 pub fn should_show(settings: &OverlaySettings, front: Foreground, attune_shown: bool) -> bool {
-    if !settings.enabled || front == Foreground::Attune {
+    if !settings.enabled {
         return false;
     }
     match settings.show_when {
         ShowWhen::FullScreen => front == Foreground::FullScreen,
-        ShowWhen::Hidden => front == Foreground::FullScreen || !attune_shown,
+        ShowWhen::Hidden => {
+            front == Foreground::FullScreen || (front != Foreground::Attune && !attune_shown)
+        }
         ShowWhen::Always => true,
     }
 }
@@ -586,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn showing_follows_the_setting_and_never_covers_attune() {
+    fn showing_follows_the_setting() {
         use Foreground::*;
         let with = |show_when| OverlaySettings {
             show_when,
@@ -603,7 +605,8 @@ mod tests {
 
         let always = with(ShowWhen::Always);
         assert!(should_show(&always, Other, true));
-        for settings in [&full, &hidden, &always] {
+        assert!(should_show(&always, Attune, true));
+        for settings in [&full, &hidden] {
             assert!(!should_show(settings, Attune, false), "{settings:?}");
         }
         let off = OverlaySettings {

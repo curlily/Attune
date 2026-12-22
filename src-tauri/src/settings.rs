@@ -129,7 +129,7 @@ pub enum Corner {
     BottomRight,
 }
 
-/// When the overlay shows (never over Attune's own window in front).
+/// When the overlay shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum ShowWhen {
@@ -137,6 +137,7 @@ pub enum ShowWhen {
     FullScreen,
     /// Whenever Attune's window is hidden or behind other windows.
     Hidden,
+    /// Over anything, Attune's own window included.
     Always,
 }
 

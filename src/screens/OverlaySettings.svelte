@@ -54,7 +54,7 @@
   const SHOW_WHEN_HINT: Record<ShowWhen, string> = {
     fullScreen: "Only while a game or other app is full screen",
     hidden: "Also whenever Attune is in the tray or minimised",
-    always: "Over any app, but never over Attune itself",
+    always: "Over any app, including Attune",
   };
 
   const CORNERS: [Corner, string][] = [
