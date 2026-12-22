@@ -1,6 +1,6 @@
 [package]
 name = "attune"
-version = "1.0.1"
+version = "1.0.2"
 description = "Attune's desktop app: listen together across music services."
 authors = ["Lily"]
 repository = "https://github.com/curlily/Attune"
