@@ -161,7 +161,7 @@ impl AddressLimiter {
 
     /// `None` if `ip` isn't limited: a proxy or tunnel on the relay's own
     /// computer brings everyone in from loopback.
-    fn limited(&self, ip: IpAddr) -> Option<IpAddr> {
+    pub fn limited(&self, ip: IpAddr) -> Option<IpAddr> {
         let ip = ip.to_canonical();
         let shared = ip.is_loopback() || ip.is_unspecified();
         (self.max_connections > 0 && !shared).then(|| source(ip))

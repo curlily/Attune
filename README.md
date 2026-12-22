@@ -126,6 +126,7 @@ relay.example.com {
 | `ATTUNE_RECONNECT_GRACE_SECS` | `60` | How long someone who loses connection keeps their place |
 | `ATTUNE_JOIN_ATTEMPTS_PER_MINUTE` | `10` | Wrong codes per IP address |
 | `ATTUNE_MAX_CONNECTIONS_PER_ADDRESS` | `50` | `0` turns off the flood limits per IP address |
+| `ATTUNE_MAX_SESSION_MEMORY_MB` | `48` | Memory for all sessions, enough for several hundred. Each IP address gets a quarter |
 | `RUST_LOG` | `info` | Log detail |
 
 Behind a proxy everyone seems to have the proxy's address and shares its limits. Raise

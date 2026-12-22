@@ -12,6 +12,7 @@
 //! [`OperationRequest::base_sequence`] is the last sequence the sender knew.
 
 pub mod coordinator;
+mod memory;
 pub mod messages;
 pub mod model;
 pub mod state;

@@ -33,7 +33,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use crate::{
-    PROTOCOL_VERSION,
+    PROTOCOL_VERSION, memory,
     messages::{
         ClientHello, ClientMessage, CreateSession, ErrorCode, FEATURE_FOUND_TRACKS, FoundTrack,
         JoinSession, MAX_DISPLAY_NAME_CHARS, MAX_FEATURES, MAX_FOUND_PROVIDER_LEN,
@@ -41,7 +41,7 @@ use crate::{
         OperationRequest, Participant, ParticipantStatus, RejectCode, ServerMessage,
         SessionControl,
     },
-    model::{RepeatMode, SessionMusicState, SessionOperation, SessionSnapshot},
+    model::{QueueEntry, RepeatMode, SessionMusicState, SessionOperation, SessionSnapshot},
     state,
 };
 
@@ -202,6 +202,21 @@ pub struct SessionCoordinator {
 struct FoundIds {
     ids: BTreeMap<String, String>,
     isrc: Option<String>,
+}
+
+/// A `BTreeMap` sets aside room for 11 entries at a time.
+const FOUND_NODE_BYTES: usize = 11 * size_of::<(String, String)>();
+
+impl FoundIds {
+    fn approx_bytes(&self) -> usize {
+        let ids: usize = self
+            .ids
+            .iter()
+            .map(|(provider, id)| provider.capacity() + id.capacity())
+            .sum();
+        // Its nodes are at least about half full.
+        self.ids.len().div_ceil(5) * FOUND_NODE_BYTES + ids + memory::text(&self.isrc)
+    }
 }
 
 fn token(value: &str, max: usize) -> bool {
@@ -862,6 +877,89 @@ impl SessionCoordinator {
 
     pub fn is_empty(&self) -> bool {
         self.participants.is_empty()
+    }
+
+    /// Roughly how much memory the session takes.
+    pub fn approx_bytes(&self) -> usize {
+        let participants: usize = self
+            .participants
+            .iter()
+            .map(|p| {
+                // Its client ID is also a key of the maps here and in the relay.
+                size_of::<Participant>()
+                    + 4 * (p.client_id.capacity() + size_of::<String>())
+                    + p.display_name.capacity()
+                    + memory::text(&p.provider)
+                    + memory::texts(&p.unavailable_entry_ids)
+            })
+            .sum();
+        let secrets: usize = self.rejoin_secrets.values().map(String::capacity).sum();
+        let found: usize = self
+            .found
+            .iter()
+            .map(|(id, found)| id.capacity() + found.approx_bytes())
+            .sum();
+        size_of::<Self>()
+            + memory::queue(&self.state.queue)
+            + participants
+            + secrets
+            + self.found.capacity() * size_of::<(String, FoundIds)>()
+            + found
+    }
+
+    /// Roughly how much memory `message` could add to the session, at most.
+    /// 0 for everything that keeps it the same size or makes it smaller.
+    pub fn growth(&self, client_id: &str, message: &ClientMessage) -> usize {
+        match message {
+            ClientMessage::Operation(request) => match &request.operation {
+                SessionOperation::QueueReplace { entries, .. } => {
+                    memory::queue(entries).saturating_sub(memory::queue(&self.state.queue))
+                }
+                SessionOperation::QueueInsert { entry, .. } => {
+                    size_of::<QueueEntry>() + memory::entry(entry)
+                }
+                _ => 0,
+            },
+            ClientMessage::ReportFound { tracks } => tracks
+                .iter()
+                .map(|track| {
+                    size_of::<(String, FoundIds)>()
+                        + FOUND_NODE_BYTES
+                        + track.entry_id.len()
+                        + track.provider.len()
+                        + track.provider_track_id.len()
+                        + memory::text(&track.isrc)
+                })
+                .sum(),
+            ClientMessage::SetUnavailable { entry_ids } => {
+                let before = self
+                    .participants
+                    .iter()
+                    .find(|p| p.client_id == client_id)
+                    .map_or(0, |p| memory::texts(&p.unavailable_entry_ids));
+                memory::texts(entry_ids).saturating_sub(before)
+            }
+            _ => 0,
+        }
+    }
+
+    /// The answer to a message there is no memory for (see [`Self::growth`]).
+    /// The sender's app then goes back to what the session has.
+    pub fn refuse(&self, client_id: &str, message: ClientMessage) -> Vec<Outbound> {
+        const FULL: &str = "the server is full";
+        match message {
+            ClientMessage::Operation(request) if valid_id(&request.operation_id) => {
+                vec![self.reject(
+                    client_id,
+                    request.operation_id,
+                    RejectCode::InvalidOperation,
+                    FULL.to_owned(),
+                )]
+            }
+            // Only saves others a search.
+            ClientMessage::ReportFound { .. } => Vec::new(),
+            _ => vec![error_to(client_id, ErrorCode::ServerBusy, FULL)],
+        }
     }
 
     fn participant_mut(&mut self, client_id: &str) -> Option<&mut Participant> {

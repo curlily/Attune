@@ -10,6 +10,8 @@
 //!   address, so raise it there.
 //! - `ATTUNE_MAX_CONNECTIONS_PER_ADDRESS` (default 50): 0 turns the flood
 //!   limits per IP address off. Loopback never has them.
+//! - `ATTUNE_MAX_SESSION_MEMORY_MB` (default 48): about how much memory all
+//!   sessions may take; one address's sessions get a quarter of it.
 //! - `RUST_LOG` for log filtering, default `info`.
 
 use std::{env, error::Error, process::ExitCode};

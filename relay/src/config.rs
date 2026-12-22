@@ -16,6 +16,18 @@ pub struct RelayConfig {
     /// Open connections allowed per address. 0 turns the per-address flood
     /// limits off, for a reverse proxy that gives everyone one address.
     pub max_connections_per_address: u32,
+    /// About how much memory all sessions together may take. Past it the
+    /// relay refuses new sessions and longer queues, instead of running out
+    /// and losing every session.
+    pub max_session_bytes: usize,
+}
+
+impl RelayConfig {
+    /// The part of `max_session_bytes` for sessions created from one
+    /// address, so nobody fills the relay alone.
+    pub(crate) fn max_session_bytes_per_address(&self) -> usize {
+        self.max_session_bytes / 4
+    }
 }
 
 impl Default for RelayConfig {
@@ -27,6 +39,9 @@ impl Default for RelayConfig {
             max_message_bytes: 1024 * 1024,
             join_attempts_per_minute: 10,
             max_connections_per_address: 50,
+            // Cloudflare gives a Durable Object 128 MB, which the program,
+            // the sockets and messages on their way need too.
+            max_session_bytes: 48 * 1024 * 1024,
         }
     }
 }
@@ -60,6 +75,10 @@ impl RelayConfig {
         let name = "ATTUNE_MAX_CONNECTIONS_PER_ADDRESS";
         if let Some(value) = number(name, lookup(name))? {
             config.max_connections_per_address = value;
+        }
+        let name = "ATTUNE_MAX_SESSION_MEMORY_MB";
+        if let Some(megabytes) = number::<usize>(name, lookup(name))? {
+            config.max_session_bytes = megabytes.saturating_mul(1024 * 1024);
         }
         Ok(config)
     }
