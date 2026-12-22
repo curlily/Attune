@@ -12,6 +12,10 @@ const SPOTIFY_CDP_PORT: u16 = 9223;
 const YOUTUBE_MUSIC_CDP_PORT: u16 = 9224;
 const APPLE_MUSIC_CDP_PORT: u16 = 9225;
 
+/// The browser profiles' folders in Attune's own, before the browser's suffix.
+const YOUTUBE_MUSIC_PROFILE: &str = "YouTubeMusicProfile";
+const APPLE_MUSIC_PROFILE: &str = "AppleMusicProfile";
+
 /// Overrides where the browser profile for YouTube Music is kept.
 const YOUTUBE_MUSIC_PROFILE_ENV: &str = "ATTUNE_YOUTUBE_MUSIC_PROFILE";
 /// Overrides where the browser profile for Apple Music is kept.
@@ -67,7 +71,7 @@ pub fn youtube_music() -> Result<ProviderConfig> {
         bridge_script: with_matcher(include_str!("adapters/youtube_music.js")),
         browser: Some(BrowserPage {
             start_url: "https://music.youtube.com".to_owned(),
-            profile_dir: profile_dir(YOUTUBE_MUSIC_PROFILE_ENV, "YouTubeMusicProfile", browser)?,
+            profile_dir: profile_dir(YOUTUBE_MUSIC_PROFILE_ENV, YOUTUBE_MUSIC_PROFILE, browser)?,
             browser_name: browser.name.to_owned(),
         }),
     })
@@ -87,7 +91,7 @@ pub fn apple_music() -> Result<ProviderConfig> {
         bridge_script: with_matcher(include_str!("adapters/apple_music.js")),
         browser: Some(BrowserPage {
             start_url: "https://music.apple.com".to_owned(),
-            profile_dir: profile_dir(APPLE_MUSIC_PROFILE_ENV, "AppleMusicProfile", browser)?,
+            profile_dir: profile_dir(APPLE_MUSIC_PROFILE_ENV, APPLE_MUSIC_PROFILE, browser)?,
             browser_name: browser.name.to_owned(),
         }),
     })
@@ -186,6 +190,23 @@ fn profile_dir(var: &'static str, name: &str, browser: &ChromiumBrowser) -> Resu
             .join("Attune")
             .join(format!("{name}{}", browser.profile_suffix))),
     }
+}
+
+/// Every profile folder Attune may have made, for each browser. Not ones
+/// moved with the variables above: those are the user's own.
+pub(crate) fn default_profile_dirs() -> Vec<PathBuf> {
+    let Ok(local) = env_dir("LOCALAPPDATA") else {
+        return Vec::new();
+    };
+    [YOUTUBE_MUSIC_PROFILE, APPLE_MUSIC_PROFILE]
+        .into_iter()
+        .flat_map(|name| BROWSERS.iter().map(move |browser| (name, browser)))
+        .map(|(name, browser)| {
+            local
+                .join("Attune")
+                .join(format!("{name}{}", browser.profile_suffix))
+        })
+        .collect()
 }
 
 #[cfg(test)]

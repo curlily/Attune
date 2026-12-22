@@ -6,8 +6,9 @@
 //! Attune starts one it picks a port nothing listens on.
 
 use std::{
-    ffi::OsStr,
+    ffi::{OsStr, OsString},
     net::{Ipv4Addr, SocketAddr, TcpListener},
+    path::Path,
     time::Duration,
 };
 
@@ -41,21 +42,23 @@ pub fn processes() -> System {
 /// own profile counts, never the user's everyday windows.
 pub fn running_port(system: &System, config: &ProviderConfig) -> Option<u16> {
     let exe_name = config.executable_path.file_name()?;
-    let profile_flag = config
-        .browser
-        .as_ref()
-        .map(|browser| format!("--user-data-dir={}", browser.profile_dir.display()));
     system
         .processes_by_exact_name(exe_name)
         .find_map(|process| {
             let args = process.cmd();
-            if let Some(flag) = &profile_flag
-                && !args.iter().any(|arg| same_arg(arg, flag))
+            if let Some(browser) = &config.browser
+                && !uses_profile(args, &browser.profile_dir)
             {
                 return None;
             }
             args.iter().find_map(|arg| port_flag(arg))
         })
+}
+
+/// Whether a browser with this command line runs on the profile in `dir`.
+pub(crate) fn uses_profile(args: &[OsString], dir: &Path) -> bool {
+    let flag = format!("--user-data-dir={}", dir.display());
+    args.iter().any(|arg| same_arg(arg, &flag))
 }
 
 fn same_arg(arg: &OsStr, expected: &str) -> bool {

@@ -69,8 +69,9 @@ your connection and how fast each app loads a song.
   any of those programs could control the app and the account signed in there, as
   Attune does. It stays open until you close the music app, even if you quit Attune
   first.
-- **Uninstalling** leaves the YouTube Music and Apple Music browser profiles, with their
-  sign-ins, in `%LOCALAPPDATA%\Attune`. Delete that folder to remove them.
+- **Uninstalling** removes everything, including your settings and the sign-ins in
+  Attune's own browser windows, unless you tick **Keep settings and sign-ins**. Logs you
+  saved to Downloads stay.
 
 Found a security problem? See [SECURITY.md](.github/SECURITY.md).
 
