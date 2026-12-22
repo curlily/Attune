@@ -122,6 +122,8 @@ code, but no rejoin secrets or server address.
   for others. An update of theirs can break it, and it isn't affiliated with or
   endorsed by any of them.
 
+Found a security problem? See [SECURITY.md](.github/SECURITY.md).
+
 ## How a session works
 
 - **Join code:** four letters (like `KWPZ`; no `I` or `O`). Anyone with the code
