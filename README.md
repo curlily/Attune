@@ -300,10 +300,6 @@ The download page is the static site in [`site/`](site/), published by
 [`pages.yml`](.github/workflows/pages.yml) when it changes. Its download button
 finds the latest installer through the GitHub API, falling back to the releases page.
 
-Its two demos are drawn in React in [`site-demo/`](site-demo/) and built into
-`site/demo.js`, which the page loads when one is asked for. After changing them, run
-`npm install` and `npm run build` in `site-demo/` and commit the result.
-
 ## License
 
 Copyright (C) 2026 Lily. Attune is free software under the

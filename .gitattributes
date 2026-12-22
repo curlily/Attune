@@ -1,3 +1,2 @@
-# Run on Linux / by bash: must keep LF line endings even with core.autocrlf.
+# Run by bash: must keep LF line endings even with core.autocrlf.
 *.sh      text eol=lf
-*.service text eol=lf
