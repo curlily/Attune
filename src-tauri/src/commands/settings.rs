@@ -1,6 +1,7 @@
 //! Reading and changing user settings.
 
 use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::discord::DiscordPresence;
 
@@ -40,4 +41,15 @@ pub async fn update_settings(
             .await;
     }
     Ok(settings)
+}
+
+/// Open the licences of the software Attune is built with. The installer
+/// puts them next to Attune.exe (see scripts/notices.mjs).
+#[tauri::command]
+pub fn open_notices(app: AppHandle) -> Result<(), AppError> {
+    let path = std::env::current_exe()?.with_file_name("THIRD-PARTY-NOTICES.txt");
+    app.opener()
+        .open_path(path.display().to_string(), None::<&str>)
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+    Ok(())
 }

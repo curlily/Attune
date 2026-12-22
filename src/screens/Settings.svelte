@@ -12,7 +12,17 @@
   let serverUrl = $state(app.settings?.serverUrl ?? "");
   let error = $state<string | null>(null);
   let serverError = $state<string | null>(null);
-  // Server address, updates and bug reports: folded away until asked for.
+  const SOURCE = "https://github.com/curlily/Attune";
+  let aboutError = $state<string | null>(null);
+  async function open(opening: Promise<void>) {
+    aboutError = null;
+    try {
+      await opening;
+    } catch (failure) {
+      aboutError = errorText(failure);
+    }
+  }
+  // Server address, updates, bug reports and licences: folded away until asked for.
   let advancedOpen = $state(false);
   // The address is kept out of sight (screen sharing) until asked for.
   let revealServer = $state(false);
@@ -435,6 +445,15 @@
       </div>
       {#if logResult}
         <p class="hint" role="status" transition:fold>{logResult}</p>
+      {/if}
+
+      <h3 class="section-title">About</h3>
+      <div class="app-row">
+        <button class="btn small" onclick={() => open(api.openUrl(SOURCE))}>Source code</button>
+        <button class="btn small" onclick={() => open(api.openNotices())}>Licences</button>
+      </div>
+      {#if aboutError}
+        <p class="error-text" role="alert" transition:fold>{aboutError}</p>
       {/if}
     </div>
   {/if}

@@ -32,6 +32,7 @@ pub fn run() {
     let commands: fn(tauri::ipc::Invoke) -> bool = tauri::generate_handler![
         commands::settings::get_settings,
         commands::settings::update_settings,
+        commands::settings::open_notices,
         updates::check_for_update,
         updates::install_update,
         updates::skip_update,

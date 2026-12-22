@@ -28,6 +28,9 @@ dist-ssr
 /worker/build
 /worker/.wrangler
 
+# Licence notices, written by scripts/notices.mjs
+/src-tauri/notices/
+
 # Browser profile for YouTube Music (holds the Google sign-in)
 /EdgeProfile/
 

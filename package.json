@@ -5,8 +5,9 @@
   "version": "1.0.1",
   "type": "module",
   "scripts": {
-    "dev": "vite",
-    "build": "vite build",
+    "dev": "npm run notices && vite",
+    "build": "npm run notices && vite build",
+    "notices": "node scripts/notices.mjs",
     "check": "svelte-check --tsconfig ./tsconfig.json",
     "check:bridges": "node --check core/src/adapters/tidal.js && node --check core/src/adapters/spotify.js && node --check core/src/adapters/youtube_music.js && node --check core/src/adapters/apple_music.js && node --check core/src/adapters/matcher.js",
     "test": "node --test core/tests/matcher.test.mjs core/tests/tidal-bridge.test.mjs core/tests/spotify-bridge.test.mjs core/tests/youtube-music-bridge.test.mjs core/tests/apple-music-bridge.test.mjs tests/cover-size.test.mjs && npm run check:bridges",

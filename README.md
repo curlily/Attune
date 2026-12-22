@@ -321,6 +321,10 @@ The repository needs these Actions secrets:
 Keep a backup of the signing key: without it, installed copies can't update and
 would have to install the next version by hand.
 
+The installer also carries Attune's licence and those of everything built into it:
+[`scripts/notices.mjs`](scripts/notices.mjs) collects them on every build. It stops the
+build when a new package has no licence text, and says which.
+
 The cat is drawn once, in [`src/lib/cat.ts`](src/lib/cat.ts). After changing it, run
 `node scripts/render-icons.mjs`: it renders the app icons, the tray pictures (one per
 display scaling, 16 to 32 px) and the site's icon, and writes the cat into the

@@ -38,6 +38,10 @@
       "nsis"
     ],
     "createUpdaterArtifacts": true,
+    "resources": {
+      "../LICENSE": "LICENSE.txt",
+      "notices/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
+    },
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",

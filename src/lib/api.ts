@@ -238,7 +238,7 @@ export const api = {
 
   setPinned: (pinned: boolean) => invoke<void>("set_window_pinned", { pinned }),
   hideWindow: () => invoke<void>("hide_window"),
-  /** A join code from a attune:// link not handled yet. */
+  /** A join code from an attune:// link not handled yet. */
   takeJoinLink: () => invoke<string | null>("take_join_link"),
   getAutostart: () => invoke<boolean>("get_autostart"),
 
@@ -252,6 +252,8 @@ export const api = {
   saveLog: () => invoke<string>("save_log"),
   /** Show a sample notification on the overlay, whatever is in front. */
   testOverlay: () => invoke<void>("test_overlay"),
+  /** Open the licences of the software Attune is built with. */
+  openNotices: () => invoke<void>("open_notices"),
   /** Open a website in the user's browser. */
   openUrl: (url: string) => invoke<void>("plugin:opener|open_url", { url }),
 };
