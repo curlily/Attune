@@ -27,7 +27,7 @@ signed. For example:
 - making Attune run code or open something through a session, a link or an update
 - crashing the relay, or getting around its limits
 
-Please test against [a relay of your own](../README.md#running-the-relay), not the
+Please test against [a relay of your own](https://github.com/curlily/Attune#run-your-own-relay), not the
 public one: people are listening there.
 
 ## Known and accepted
@@ -36,6 +36,6 @@ public one: people are listening there.
   are limited per address.
 - **Programs on your own computer can use a music app's debug port** while Attune is
   connected to it. That's how Attune controls the app; see
-  [Privacy and security](../README.md#privacy-and-security).
+  [Privacy and security](https://github.com/curlily/Attune#privacy-and-security).
 - **The installer has no Windows certificate**, so Windows warns about it. Updates
   are signed with Attune's own key.

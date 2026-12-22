@@ -1,4 +1,4 @@
-# Attune's public relay on Cloudflare. See "Deploying" in the README.
+# Attune's public relay on Cloudflare. See "Run your own relay" in the README.
 name = "attune-relay"
 main = "build/index.js"
 compatibility_date = "2026-12-01"

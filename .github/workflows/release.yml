@@ -5,6 +5,8 @@
 #   TAURI_SIGNING_PRIVATE_KEY           signs the update (the app checks it
 #                                       against the public key in tauri.conf.json)
 #   TAURI_SIGNING_PRIVATE_KEY_PASSWORD  its password (may be empty)
+#                                       Keep a backup of the key: without it,
+#                                       installed copies can't update.
 #   ATTUNE_DEFAULT_SERVER_URL           the relay the app connects to by default
 #   ATTUNE_PREVIOUS_SERVER_URLS         optional: its old addresses, comma-separated
 #
