@@ -66,7 +66,7 @@ pub fn run() {
     ];
 
     tauri::Builder::default()
-        // First, so a second launch (e.g. from a attune:// link) is handed to
+        // First, so a second launch (e.g. from an attune:// link) is handed to
         // the running copy before anything else starts.
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             window::show(app);

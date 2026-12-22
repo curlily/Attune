@@ -10,7 +10,7 @@ use crate::tray;
 /// The app icon's tile for a dark taskbar: dark, with a white face.
 const DARK_TILE: &[u8] = include_bytes!("../icons/128x128@2x.png");
 /// For a light taskbar: white, with a dark face. Rendered from
-/// src/lib/Logo.svelte with the colours swapped.
+/// src/lib/cat.ts by scripts/render-icons.mjs.
 const LIGHT_TILE: &[u8] = include_bytes!("../icons/icon-light.png");
 
 /// Whether Windows draws the taskbar light ("Choose your Windows mode").

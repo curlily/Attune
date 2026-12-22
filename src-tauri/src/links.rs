@@ -18,7 +18,7 @@ const SCHEME: &str = "attune://";
 #[derive(Default)]
 pub struct PendingJoin(Mutex<Option<String>>);
 
-/// The join code in a `attune://join/<code>` link.
+/// The join code in an `attune://join/<code>` link.
 pub fn join_code(link: &str) -> Option<String> {
     let rest = link.trim().strip_prefix(SCHEME)?;
     let code = rest.strip_prefix("join/")?.trim_end_matches('/');

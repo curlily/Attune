@@ -105,6 +105,23 @@ states, reconnects and every error you saw. The log lives in memory (up to
 16 MB) and is saved only when you ask. It has song titles, names and the join
 code, but no rejoin secrets or server address.
 
+## Privacy and security
+
+- **What's shared:** the relay gets your name, a random ID for your installation,
+  which music service you use, and the session's queue and playback. It passes them
+  to the people in the session, keeps them in memory only and forgets them when the
+  session ends. Its logs hold that random ID, but no names, songs or join codes.
+  There are no accounts and no tracking.
+- **Your music accounts** stay in the music apps. Attune never sees a password.
+- **The debug port:** Attune controls a music app through Chromium's remote debugging
+  port, which only programs on your own computer can reach. While the app runs with it,
+  any of those programs could control the app and the account signed in there, as
+  Attune does. It stays open until you close the music app, even if you quit Attune
+  first.
+- **Private interfaces:** Attune relies on parts of the music apps that aren't meant
+  for others. An update of theirs can break it, and it isn't affiliated with or
+  endorsed by any of them.
+
 ## How a session works
 
 - **Join code:** four letters (like `KWPZ`; no `I` or `O`). Anyone with the code
@@ -163,7 +180,22 @@ code, but no rejoin secrets or server address.
 | `server/` (`attune-server`) | `attune-relay` as a native WebSocket server, for local use and tests. |
 | `src-tauri/`, `src/` | The Tauri desktop app: commands, settings, tray, overlay and Discord (Rust); the UI (Svelte 5 + Vite). |
 
+### Running it
+
+You need Windows, [Node.js](https://nodejs.org) 22, stable
+[Rust](https://rustup.rs) and
+[Tauri's prerequisites](https://tauri.app/start/prerequisites/) (the Microsoft C++
+Build Tools and WebView2).
+
+```sh
+npm install
+cargo run -p attune-server   # a local relay, in a terminal of its own
+npm run tauri dev
+```
+
 ### Checks
+
+The Rust checks need the built page: run `npm run build` once first.
 
 ```sh
 cargo fmt --all -- --check

@@ -37,9 +37,9 @@ if (args[0] === "dev") {
   // The content security policy allows the dev server's live reload only
   // on its usual port.
   const base = JSON.parse(readFileSync(new URL("../src-tauri/tauri.conf.json", import.meta.url), "utf8"));
-  const csp = base.app?.security?.csp?.replaceAll(`localhost:${FIRST_PORT}`, `localhost:${port}`);
+  const devCsp = base.app?.security?.devCsp?.replaceAll(`localhost:${FIRST_PORT}`, `localhost:${port}`);
   const override = { build: { devUrl: `http://localhost:${port}` } };
-  if (csp) override.app = { security: { csp } };
+  if (devCsp) override.app = { security: { devCsp } };
   writeFileSync(config, JSON.stringify(override));
   args.push("--config", config);
 }
