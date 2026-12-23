@@ -217,6 +217,10 @@
     background: var(--danger-tint);
     color: var(--danger);
   }
+  /* Words need more room beside the round ends than the icon does. */
+  .remove.confirm {
+    padding: 0 10px;
+  }
 
   /* Wide: cards in a grid, the name over its tags, the state in words. */
   @container page (min-width: 640px) {
