@@ -191,6 +191,12 @@ globalThis.__ATTUNE_MATCHER__ = (() => {
         return cleaned || String(title ?? "");
     }
 
+    /** Whether two names have the same words for another recording in them. */
+    function sameVersionWords(a, b) {
+        const [wordsA, wordsB] = [versionKeywords(a), versionKeywords(b)];
+        return wordsA.size === wordsB.size && [...wordsA].every(word => wordsB.has(word));
+    }
+
     const versionKeywords = version => new Set(version.match(new RegExp(VERSION_WORDS.source, "g")) ?? []);
 
     /**
@@ -267,6 +273,38 @@ globalThis.__ATTUNE_MATCHER__ = (() => {
      * ISRC 100.
      */
     function score(source, candidate) {
+        const asCredited = scoreAs(source, candidate);
+        if (asCredited != null) return asCredited;
+        // Only the length can tell a wrong reading of the title then.
+        const lengthDifference = differenceInLength(source, candidate);
+        if (lengthDifference == null || lengthDifference > 2_500) return null;
+        const values = artistsInTitle(source)
+            .map(reading => scoreAs(reading, candidate))
+            .filter(value => value != null);
+        return values.length ? Math.max(...values) - 5 : null;
+    }
+
+    /**
+     * Other readings of a title like "Levels - Avicii" or "Avicii - Levels"
+     * whose artist isn't credited: SoundCloud has only the uploader's name
+     * for many songs ("Sid Vangala", verified live). Either side may be the
+     * artist. None when an artist is already one side of the title.
+     */
+    function artistsInTitle(track) {
+        const sides = String(track.title ?? "").split(/\s+[-–—]\s+/);
+        if (sides.length !== 2) return [];
+        const [left, right] = sides.map(side => side.trim());
+        // "Song - Live at Wembley", "Song - 2013 Remaster": no artist there.
+        const plain = normalize(right.replace(/[([{][^()[\]{}]*[)\]}]/g, " "));
+        if (!normalize(left) || !plain || VIDEO_TAG.test(plain) || NEUTRAL.test(plain)) return [];
+        const credited = (track.artists ?? []).map(normalize).filter(Boolean);
+        if (credited.some(name => sameArtist(name, normalize(left)) || sameArtist(name, plain))) return [];
+        const readings = [{ ...track, title: right, artists: [left] }];
+        if (!VERSION_WORDS.test(plain)) readings.push({ ...track, title: left, artists: [right] });
+        return readings;
+    }
+
+    function scoreAs(source, candidate) {
         const parsedSource = parseTitle(source.title, source.artists);
         const parsedCandidate = parseTitle(candidate.title, candidate.artists);
 
@@ -289,7 +327,9 @@ globalThis.__ATTUNE_MATCHER__ = (() => {
             // less in a long title) at nearly the same length. Short names
             // are left out: "Love Me" is not "Love Me Do".
             Math.min(parsedSource.words.length, parsedCandidate.words.length) >= 3 &&
-            similarity(parsedSource.words, parsedCandidate.words) >= 0.8
+            similarity(parsedSource.words, parsedCandidate.words) >= 0.8 &&
+            // "Moth To A Flame slowed" is another recording, brackets or not.
+            sameVersionWords(parsedSource.name, parsedCandidate.name)
         ) {
             value += 25;
         } else {
@@ -413,6 +453,8 @@ globalThis.__ATTUNE_MATCHER__ = (() => {
             withoutApostrophes ? first.replace(/['’‘`]/g, "") : first,
             `${videoTitleAsSong(raw)} ${artists[0] ?? ""}`,
             `${videoTitleAsSong(raw)} ${artists.slice(0, 2).join(" ")}`,
+            // Its artist may be in the title, the uploader's name in the way.
+            ...(artistsInTitle(track).length ? [raw.replace(/\s+[-–—]\s+/, " ")] : []),
         ].map(query => query.replace(/\s+/g, " ").trim());
         return [...new Set(queries)].filter(Boolean);
     }

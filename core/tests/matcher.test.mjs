@@ -279,3 +279,27 @@ test("A service that can't give other names leaves the search as it was", async 
     // The fallback: same name, same length to the second.
     assert.equal(found.id, "original");
 });
+
+test("An artist only named in the title counts, on either side of the dash", async () => {
+    // Seen live on SoundCloud: no credited artist, only the uploader.
+    const levels = song("Levels", ["Avicii"], { durationMs: 202_000 });
+    for (const title of ["Levels - Avicii", "Avicii - Levels"]) {
+        const upload = song(title, ["Sid Vangala"], { durationMs: 202_186 });
+        assert.ok(matcher.score(upload, levels) >= matcher.ACCEPT_SCORE, title);
+        const queries = [];
+        const found = await matcher.searchText(upload, async query => {
+            queries.push(query);
+            return query.includes("Sid") ? [] : [{ track: levels }];
+        });
+        assert.equal(found?.track, levels, queries.join(" | "));
+        // Without a close length nothing speaks for that reading.
+        assert.equal(matcher.score({ ...upload, durationMs: 206_500 }, levels), null);
+        assert.equal(matcher.score({ ...upload, durationMs: undefined }, levels), null);
+    }
+    assert.equal(matcher.score(song("Levels - Live", ["Sid Vangala"], { durationMs: 202_000 }), levels), null);
+});
+
+test("Another version is refused without brackets around it too", () => {
+    const original = song("Moth To A Flame", ["The Weeknd"], { durationMs: 254_000 });
+    assert.equal(matcher.score(original, song("Moth To A Flame slowed", ["The Weeknd"], { durationMs: 254_000 })), null);
+});
