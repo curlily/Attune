@@ -263,9 +263,13 @@ impl FakeProvider {
 
     /// The music client is taken over by an advertisement, or released.
     fn interruption(&self, active: bool) {
+        self.interruption_by("advertisement", active);
+    }
+
+    fn interruption_by(&self, reason: &str, active: bool) {
         let _ = self.events.send(BridgeEvent::Interruption(Interruption {
             active,
-            reason: "advertisement".to_owned(),
+            reason: reason.to_owned(),
         }));
     }
 
@@ -804,6 +808,88 @@ async fn an_interruption_steps_out_and_rejoins_when_it_is_over() {
     s.b_provider.interruption(false);
     sync_is(&s.b, SyncState::Synced).await;
     assert!(!s.b_provider.playing(), "caught up afterwards");
+}
+
+#[tokio::test]
+async fn queue_changes_during_an_interruption_reach_the_session() {
+    // Seen live (2026-12-23): a song started on a free SoundCloud account
+    // begins with an advertisement; it never reached the others.
+    let s = session(&[]).await;
+    s.b_provider.interruption(true);
+    sync_is(&s.b, SyncState::SteppedOut).await;
+
+    s.b_provider
+        .local(Op::PlaybackSetPlaying { is_playing: false });
+    s.b_provider.local(Op::QueueRemove {
+        entry_id: "s3".to_owned(),
+    });
+    eventually("A has the change", || s.a_provider.ids() == ["s1", "s2"]).await;
+    assert!(
+        s.a_provider.playing(),
+        "the advertisement's pause stays local"
+    );
+    assert_eq!(s.b.status().sync, SyncState::SteppedOut);
+
+    s.b_provider.interruption(false);
+    sync_is(&s.b, SyncState::Synced).await;
+    assert_eq!(s.b_provider.ids(), ["s1", "s2"], "the change is kept");
+}
+
+#[tokio::test]
+async fn songs_only_a_listener_in_an_advertisement_has_are_not_skipped() {
+    // Seen live (2026-12-23): the host's advertisement left only a listener
+    // without the next seven songs, and the session dropped them all.
+    let s = session(&["s2"]).await;
+    s.a_provider.interruption(true);
+    sync_is(&s.a, SyncState::SteppedOut).await;
+    s.a.edit_queue(QueueEdit::Remove {
+        entry_id: "s1".to_owned(),
+    })
+    .await
+    .expect("remove");
+    sync_is(&s.b, SyncState::WaitingForNextSong).await;
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(status_ids(&s.b), ["s2", "s3"], "A will be back for it");
+
+    s.a_provider.interruption(false);
+    sync_is(&s.a, SyncState::Synced).await;
+    assert_eq!(s.a_provider.ids(), ["s2", "s3"]);
+}
+
+#[tokio::test]
+async fn only_an_advertisement_counts_as_coming_back() {
+    let s = session(&[]).await;
+    let a_is = |status| status_of(&s.b, "a") == Some(status);
+
+    s.a_provider.interruption(true);
+    eventually("an advertisement: back soon", || {
+        a_is(ParticipantStatus::Resyncing)
+    })
+    .await;
+    // Stepping out during it is the user's own choice.
+    s.a.step_out().await.expect("step out");
+    eventually("their choice", || a_is(ParticipantStatus::Detached)).await;
+
+    s.a.resync().await.expect("resync");
+    eventually("back", || a_is(ParticipantStatus::Synced)).await;
+    // Without a subscription, previews may never be over.
+    s.a_provider.interruption_by("preview", true);
+    eventually("previews", || a_is(ParticipantStatus::Detached)).await;
+}
+
+#[tokio::test]
+async fn changes_stay_local_for_someone_who_stepped_out_during_an_interruption() {
+    let s = session(&[]).await;
+    s.b_provider.interruption(true);
+    sync_is(&s.b, SyncState::SteppedOut).await;
+    s.b.step_out().await.expect("step out");
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    s.b_provider.local(Op::QueueRemove {
+        entry_id: "s3".to_owned(),
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(s.a_provider.ids(), ["s1", "s2", "s3"]);
 }
 
 #[tokio::test]

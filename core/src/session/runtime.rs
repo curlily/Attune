@@ -144,6 +144,16 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
+/// Whether a change is about which songs play, not how the current one does.
+fn changes_queue(operation: &SessionOperation) -> bool {
+    !matches!(
+        operation,
+        SessionOperation::PlaybackSetPlaying { .. }
+            | SessionOperation::PlaybackSeek { .. }
+            | SessionOperation::PlaybackSetRepeat { .. }
+    )
+}
+
 /// `operation` with its playback position moved `by_ms` later, if it has one
 /// and playback runs from it. Kept within the track when its length is known.
 fn shift_position(
@@ -601,6 +611,9 @@ struct Worker<B> {
     /// The provider was interrupted (e.g. by an advertisement) and this
     /// runtime stepped out because of it; it rejoins when that is over.
     interrupted: bool,
+    /// ... and it will be over by itself (an advertisement; previews without
+    /// a subscription may never be).
+    interruption_ends: bool,
     /// Covers this computer's music app shows for session entries, by
     /// entry ID. Preferred over the cover the session carries (from the
     /// provider that queued the song), which this provider's listener may
@@ -688,6 +701,7 @@ impl<B: ProviderBridge> Worker<B> {
             last_refusal_notice: None,
             provider_settings: Value::Null,
             interrupted: false,
+            interruption_ends: false,
             local_covers: HashMap::new(),
             covers_read_for: Vec::new(),
             drift: Drift::default(),
@@ -773,6 +787,7 @@ impl<B: ProviderBridge> Worker<B> {
                         // Their own choice now: don't rejoin for them.
                         self.interrupted = false;
                         self.step_out().await;
+                        self.report_status().await;
                         Flow::Continue
                     }
                     Some(Command::Resync) => { self.resync().await; Flow::Continue }
@@ -825,7 +840,8 @@ impl<B: ProviderBridge> Worker<B> {
                         if interruption.active && !matches!(self.sync, SyncState::SteppedOut | SyncState::Ended) {
                             self.notify(Notice::Interrupted { reason: interruption.reason.clone() });
                         }
-                        self.on_interruption(interruption.active).await;
+                        self.on_interruption(interruption.active, interruption.reason != "preview")
+                            .await;
                         Flow::Continue
                     }
                     Ok(_) => Flow::Continue,
@@ -890,10 +906,16 @@ impl<B: ProviderBridge> Worker<B> {
     }
 
     /// Tell the others how this client is doing: falling behind shows as
-    /// catching up (protocol 1 has no status of its own for it).
+    /// catching up (protocol 1 has no status of its own for it). So does an
+    /// advertisement: "stepped out" means not coming back by oneself, and the
+    /// server then skips every song the remaining listeners lack, for good
+    /// (seen live: seven songs lost to the host's advertisement).
     async fn report_status(&mut self) {
         let status = match self.sync {
             SyncState::Synced if self.drift.behind_ms.is_some() => {
+                Some(ParticipantStatus::Resyncing)
+            }
+            SyncState::SteppedOut if self.interrupted && self.interruption_ends => {
                 Some(ParticipantStatus::Resyncing)
             }
             sync => sync.participant_status(),
@@ -1321,7 +1343,10 @@ impl<B: ProviderBridge> Worker<B> {
             position_ms: 0,
         })
         .await;
-        self.reapply().await;
+        // During an interruption the rejoin after it does this.
+        if self.sync != SyncState::SteppedOut {
+            self.reapply().await;
+        }
     }
 
     /// A restart of the repeated song, as opposed to an ordinary seek.
@@ -1632,13 +1657,14 @@ impl<B: ProviderBridge> Worker<B> {
     /// The provider can't follow for a while (an advertisement), or can
     /// again. The session goes on meanwhile: step out, and rejoin after.
     /// Someone who stepped out themselves stays out.
-    async fn on_interruption(&mut self, active: bool) {
+    async fn on_interruption(&mut self, active: bool, ends: bool) {
         if active {
             if matches!(self.sync, SyncState::SteppedOut | SyncState::Ended) {
                 return;
             }
             info!(session_id = %self.session_id, "The music client was interrupted; stepping out");
             self.interrupted = true;
+            self.interruption_ends = ends;
             self.step_out().await;
         } else if std::mem::take(&mut self.interrupted) {
             info!(session_id = %self.session_id, "The interruption is over; rejoining");
@@ -2391,7 +2417,13 @@ impl<B: ProviderBridge> Worker<B> {
     // -----------------------------------------------------------------------
 
     async fn on_local(&mut self, operation: SessionOperation) {
-        if self.sync != SyncState::Synced {
+        // During an advertisement only playback is out of the user's hands:
+        // the song they started, or queued, is still for the session. The
+        // rejoin afterwards would undo it (seen live: a song started on a
+        // free account begins with an advertisement, and was lost).
+        let in_interruption =
+            self.interrupted && self.sync == SyncState::SteppedOut && changes_queue(&operation);
+        if self.sync != SyncState::Synced && !in_interruption {
             return; // not following: local changes stay local
         }
         // Translate first: the provider's view lacks the entries it couldn't
@@ -2429,7 +2461,11 @@ impl<B: ProviderBridge> Worker<B> {
             return;
         }
         if !ends_song && !self.can_control() {
-            self.refuse_local(&operation).await;
+            if in_interruption {
+                self.notify_not_allowed(); // the rejoin puts the queue back
+            } else {
+                self.refuse_local(&operation).await;
+            }
             return;
         }
         let operation = self.with_actual_playback(operation).await;
@@ -2536,8 +2572,11 @@ impl<B: ProviderBridge> Worker<B> {
                     RejectCode::NotAllowed => self.notify_not_allowed(),
                     RejectCode::InvalidOperation => {}
                 }
-                // Either way the provider now differs from the session.
-                self.resync().await;
+                // Either way the provider now differs from the session. In
+                // an interruption the rejoin after it takes care of that.
+                if self.sync != SyncState::SteppedOut {
+                    self.resync().await;
+                }
             }
             // Connection trouble: reconnecting delivers a snapshot.
             Err(error) => debug!(%error, "Submitting a local change failed"),
