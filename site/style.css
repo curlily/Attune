@@ -125,6 +125,7 @@ a { color: inherit; text-decoration-color: var(--accent); text-decoration-thickn
 .spotify { --tint: #1ed760; --mark: #000; }
 .youtube { --tint: #ff3d46; }
 .apple { --tint: #fa3f5e; }
+.soundcloud { --tint: #ff5500; }
 
 .song { display: inline-flex; align-items: center; gap: 12px; margin-top: 7px; padding: 8px 22px 8px 8px; border-radius: 16px; background: var(--surface-1); box-shadow: inset 0 0 0 1px var(--line); font-size: 14.5px; line-height: 1.35; color: var(--text-2); }
 .song img { display: block; border-radius: 10px; }
