@@ -36,6 +36,9 @@ const SAME = [
     ["& and and", song("Simon & Garfunkel Medley", ["Simon & Garfunkel"]), song("Simon and Garfunkel Medley", ["Simon and Garfunkel"])],
     ["part spelled out", song("Love Me Pt. II", ["Artist"]), song("Love Me (Part 2)", ["Artist"])],
     ["artist before the title of a video", song("Arctic Monkeys - Do I Wanna Know? (Official Video)", ["Arctic Monkeys"]), song("Do I Wanna Know?", ["Arctic Monkeys"])],
+    // Seen live (2026-12-23): official SoundCloud uploads, one artist credited.
+    ["several artists before the title", song("starly", ["LONOWN", "riserayss"]), song("LONOWN, riserayss - starly", ["LONOWN"])],
+    ["artists before the title, a guest after it", song("Waking Shadows", ["Sad Keyboard Guy", "Gardens"]), song("Sad Keyboard Guy & Gardens - Waking Shadows feat. Eili", ["Sad Keyboard Guy", "Gardens"])],
     ["radio edit", song("Levels (Radio Edit)", ["Avicii"]), song("Levels", ["Avicii"])],
     ["same remix", song("Dancin - Krono Remix (Official Video) (feat. Luvli)", ["Aaron Smith"]), song("Dancin (feat. Luvli) - Krono Remix", ["Aaron Smith", "Luvli"])],
     ["names in two scripts, same length", song("Lemon", ["米津玄師"], { durationMs: 255_000 }), song("Lemon", ["Kenshi Yonezu"], { durationMs: 255_500 })],
@@ -60,6 +63,9 @@ const DIFFERENT = [
     ["another part", song("Love Me", ["Artist"]), song("Love Me (Part 2)", ["Artist"])],
     ["names in two scripts, other length", song("Lemon", ["米津玄師"], { durationMs: 255_000 }), song("Lemon", ["Lemon Demon"], { durationMs: 180_000 })],
     ["Taylor's Version", song("Love Story", ["Taylor Swift"]), song("Love Story (Taylor's Version)", ["Taylor Swift"])],
+    ["artists before another version", song("starly", ["LONOWN", "riserayss"]), song("LONOWN, riserayss - starly (slowed)", ["LONOWN"])],
+    ["a name with the artist in it, live", song("Live", ["Love"]), song("Love & Hate - Live", ["Love"])],
+    ["several artists, none of them credited", song("starly", ["LONOWN"]), song("LONOWN, riserayss - starly", ["Some Uploader"])],
     ["other symbols", song(".", ["Artist"]), song("?", ["Artist"])],
     ["a song with words against symbols", song(".", ["Artist"]), song("Some Song", ["Artist"])],
 ];

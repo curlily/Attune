@@ -126,7 +126,8 @@ globalThis.__ATTUNE_MATCHER__ = (() => {
     /**
      * A title in parts: `{ name, featured, versions, subtitles, words }`.
      * `artists` lets "Artist - Song", as videos are often named, drop the
-     * artist.
+     * artist. "LONOWN, riserayss - starly" too, though only LONOWN is
+     * credited (SoundCloud, seen live): the others count as featured.
      */
     function parseTitle(title, artists = []) {
         let text = String(title ?? "");
@@ -144,12 +145,25 @@ globalThis.__ATTUNE_MATCHER__ = (() => {
         // " - " parts: "Song - 2013 Remaster", "Song - Live at Wembley".
         const dashed = text.split(/\s+[-–—]\s+/);
         const artistNames = new Set(artists.map(normalize).filter(Boolean));
-        if (dashed.length > 1 && artistNames.has(normalize(dashed[0]))) dashed.shift();
+        const featured = [];
+        if (dashed.length > 1) {
+            const leading = splitNames(dashed[0]);
+            const rest = normalize(dashed[1]);
+            if (artistNames.has(normalize(dashed[0]))) {
+                dashed.shift();
+            } else if (
+                leading.length > 1 && leading.some(name => artistNames.has(normalize(name))) &&
+                // "Love & Hate - Live" by Love: a song's name, not artists.
+                rest && !VERSION_WORDS.test(rest) && !VIDEO_TAG.test(rest) && !NEUTRAL.test(rest)
+            ) {
+                featured.push(...leading);
+                dashed.shift();
+            }
+        }
         let name = dashed.shift() ?? "";
         groups.push(...dashed);
 
         // "Starboy ft. Daft Punk": featured artists outside brackets.
-        const featured = [];
         name = name.replace(/\s+(?:feat\.?|ft\.|featuring)\s+(.+)$/i, (_, names) => {
             featured.push(...splitNames(names));
             return "";
