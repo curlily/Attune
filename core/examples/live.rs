@@ -164,6 +164,7 @@ async fn daemon(provider: &str) -> Result<(), Box<dyn std::error::Error>> {
         "spotify" => providers::spotify()?,
         "youtube" => providers::youtube_music()?,
         "apple" => providers::apple_music()?,
+        "soundcloud" | "sc" => providers::soundcloud()?,
         other => return Err(format!("unknown provider {other:?}").into()),
     };
     eprintln!("[live] attaching to {provider} ...");

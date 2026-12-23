@@ -29,6 +29,12 @@ export const PROVIDER_COLORS: Record<string, Record<Mode, ProviderColors>> = {
     dark: { accent: "#ff6478", strong: "#e90d3a", onAccent: "#ffffff" },
     light: { accent: "#b90223", strong: "#e90d3a", onAccent: "#ffffff" },
   },
+  soundcloud: {
+    // SoundCloud's orange is light: dark text sits on the button fill, and
+    // the light-mode accent is deepened so it keeps 4.5:1 on white.
+    dark: { accent: "#ff8552", strong: "#ff5500", onAccent: "#2a1000" },
+    light: { accent: "#c43d00", strong: "#ff5500", onAccent: "#2a1000" },
+  },
 };
 
 /** Accepts the Rust ID ("YoutubeMusic") or the participant label ("youtube-music"). */

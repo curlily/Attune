@@ -7,6 +7,8 @@
 const TIDAL_SIZES = [80, 160, 320, 640, 1280];
 /** Spotify's album images are picked by a size code in the ID. */
 const SPOTIFY_SMALL = /^(https:\/\/i\.scdn\.co\/image\/ab67616d0000)(4851|1e02|b273)/;
+/** SoundCloud serves these squares (the "-tNNNxNNN" suffix). */
+const SOUNDCLOUD_SIZES = [67, 120, 200, 300, 500];
 
 /** The URL for a cover drawn `px` device pixels wide (at least). */
 export function coverAt(url: string, px: number): string {
@@ -28,6 +30,11 @@ export function coverAt(url: string, px: number): string {
   // Apple Music: ".../600x600bb.jpg".
   if (/^https:\/\/[^/]*\.mzstatic\.com\//.test(url)) {
     return url.replace(/\/\d+x\d+bb\.(jpg|webp|png)$/, `/${size}x${size}bb.$1`);
+  }
+  // SoundCloud: ".../artworks-xxx-large.jpg" or "...-t500x500.jpg".
+  if (/^https:\/\/[^/]*\.sndcdn\.com\//.test(url)) {
+    const pick = SOUNDCLOUD_SIZES.find((side) => side >= size) ?? SOUNDCLOUD_SIZES.at(-1)!;
+    return url.replace(/-(?:large|t\d+x\d+)\.(jpg|png)$/, `-t${pick}x${pick}.$1`);
   }
   return url;
 }

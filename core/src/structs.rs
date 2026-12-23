@@ -8,6 +8,7 @@ pub enum ProviderId {
     Tidal,
     YoutubeMusic,
     AppleMusic,
+    SoundCloud,
 }
 
 impl ProviderId {
@@ -18,6 +19,7 @@ impl ProviderId {
             Self::Tidal => "tidal",
             Self::YoutubeMusic => "youtube-music",
             Self::AppleMusic => "apple-music",
+            Self::SoundCloud => "soundcloud",
         }
     }
 
@@ -28,6 +30,7 @@ impl ProviderId {
             Self::Tidal => "TIDAL",
             Self::YoutubeMusic => "YouTube Music",
             Self::AppleMusic => "Apple Music",
+            Self::SoundCloud => "SoundCloud",
         }
     }
 }
@@ -43,6 +46,9 @@ pub struct ProviderConfig {
     pub bridge_script: String,
     /// Run in the page just before the reload Attune attaches with.
     pub before_reload: Option<&'static str>,
+    /// Keep the page running at full speed while its window is hidden and
+    /// silent, as if it were in front (only for as long as Attune is attached).
+    pub awake_in_background: bool,
     /// Set when the provider is a website in a browser rather than a
     /// desktop app of its own.
     pub browser: Option<BrowserPage>,

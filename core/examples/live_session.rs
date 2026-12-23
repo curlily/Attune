@@ -158,6 +158,7 @@ async fn main() -> Outcome {
         "spotify" => providers::spotify()?,
         "youtube" => providers::youtube_music()?,
         "apple" => providers::apple_music()?,
+        "soundcloud" | "sc" => providers::soundcloud()?,
         other => return Err(format!("unknown provider {other}").into()),
     };
 

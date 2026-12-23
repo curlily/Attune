@@ -1,6 +1,6 @@
 //! Which local debug port a music app uses.
 //!
-//! Each provider has a usual port (9222–9225), but another program may
+//! Each provider has a usual port (9222–9226), but another program may
 //! already hold it: Chrome started for debugging commonly takes 9222. So the
 //! port a running music app owns is read from its command line, and when
 //! Attune starts one it picks a port nothing listens on.

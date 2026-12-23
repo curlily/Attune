@@ -23,7 +23,7 @@ pub struct TrackDescriptor {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cover_url: Option<String>,
     /// The service the song was queued from (`Tidal`, `Spotify`,
-    /// `YoutubeMusic`, `AppleMusic`), with `provider_track_id`.
+    /// `YoutubeMusic`, `AppleMusic`, `SoundCloud`), with `provider_track_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
     /// The song's ID on `provider` (TIDAL track ID, Spotify track URI,

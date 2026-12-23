@@ -80,10 +80,12 @@ export const PROVIDER_NAMES: Record<string, string> = {
   Spotify: "Spotify",
   YoutubeMusic: "YouTube Music",
   AppleMusic: "Apple Music",
+  SoundCloud: "SoundCloud",
   tidal: "TIDAL",
   spotify: "Spotify",
   "youtube-music": "YouTube Music",
   "apple-music": "Apple Music",
+  soundcloud: "SoundCloud",
 };
 
 class App {

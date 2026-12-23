@@ -169,6 +169,7 @@ fn provider(name: &str) -> Outcome<(&'static str, ProviderConfig)> {
         "youtube" => ("youtube", providers::youtube_music()?),
         "apple" => ("apple", providers::apple_music()?),
         "tidal" => ("tidal", providers::tidal()?),
+        "soundcloud" | "sc" => ("soundcloud", providers::soundcloud()?),
         other => return Err(format!("unknown provider {other:?}").into()),
     })
 }

@@ -11,15 +11,19 @@ const TIDAL_CDP_PORT: u16 = 9222;
 const SPOTIFY_CDP_PORT: u16 = 9223;
 const YOUTUBE_MUSIC_CDP_PORT: u16 = 9224;
 const APPLE_MUSIC_CDP_PORT: u16 = 9225;
+const SOUNDCLOUD_CDP_PORT: u16 = 9226;
 
 /// The browser profiles' folders in Attune's own, before the browser's suffix.
 const YOUTUBE_MUSIC_PROFILE: &str = "YouTubeMusicProfile";
 const APPLE_MUSIC_PROFILE: &str = "AppleMusicProfile";
+const SOUNDCLOUD_PROFILE: &str = "SoundCloudProfile";
 
 /// Overrides where the browser profile for YouTube Music is kept.
 const YOUTUBE_MUSIC_PROFILE_ENV: &str = "ATTUNE_YOUTUBE_MUSIC_PROFILE";
 /// Overrides where the browser profile for Apple Music is kept.
 const APPLE_MUSIC_PROFILE_ENV: &str = "ATTUNE_APPLE_MUSIC_PROFILE";
+/// Overrides where the browser profile for SoundCloud is kept.
+const SOUNDCLOUD_PROFILE_ENV: &str = "ATTUNE_SOUNDCLOUD_PROFILE";
 
 fn env_dir(var: &'static str) -> Result<PathBuf> {
     std::env::var_os(var)
@@ -43,6 +47,7 @@ pub fn spotify() -> Result<ProviderConfig> {
         debugging_port: SPOTIFY_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/spotify.js")),
         before_reload: None,
+        awake_in_background: true,
         browser: None,
     })
 }
@@ -62,6 +67,9 @@ pub fn tidal() -> Result<ProviderConfig> {
         debugging_port: TIDAL_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/tidal.js")),
         before_reload: Some(TIDAL_BEFORE_RELOAD),
+        // TIDAL lifts the limit itself while it plays. Ending the emulation
+        // cancels that (seen live), so detaching mid-song would slow it down.
+        awake_in_background: false,
         browser: None,
     })
 }
@@ -78,6 +86,7 @@ pub fn youtube_music() -> Result<ProviderConfig> {
         debugging_port: YOUTUBE_MUSIC_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/youtube_music.js")),
         before_reload: None,
+        awake_in_background: true,
         browser: Some(BrowserPage {
             start_url: "https://music.youtube.com".to_owned(),
             profile_dir: profile_dir(YOUTUBE_MUSIC_PROFILE_ENV, YOUTUBE_MUSIC_PROFILE, browser)?,
@@ -99,9 +108,33 @@ pub fn apple_music() -> Result<ProviderConfig> {
         debugging_port: APPLE_MUSIC_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/apple_music.js")),
         before_reload: None,
+        awake_in_background: true,
         browser: Some(BrowserPage {
             start_url: "https://music.apple.com".to_owned(),
             profile_dir: profile_dir(APPLE_MUSIC_PROFILE_ENV, APPLE_MUSIC_PROFILE, browser)?,
+            browser_name: browser.name.to_owned(),
+        }),
+    })
+}
+
+/// SoundCloud runs as soundcloud.com in an installed Chromium browser, in a
+/// profile of its own. Its Microsoft Store app is React Native for Windows
+/// (native UWP, Hermes bytecode) with no debug port in the shipped build, so
+/// there is nothing to attach to.
+pub fn soundcloud() -> Result<ProviderConfig> {
+    let (browser, executable_path) = chromium_browser();
+    Ok(ProviderConfig {
+        id: ProviderId::SoundCloud,
+        display_name: "SoundCloud".to_owned(),
+        executable_path,
+        page_url: "soundcloud.com".to_owned(),
+        debugging_port: SOUNDCLOUD_CDP_PORT,
+        bridge_script: with_matcher(include_str!("adapters/soundcloud.js")),
+        before_reload: None,
+        awake_in_background: true,
+        browser: Some(BrowserPage {
+            start_url: "https://soundcloud.com".to_owned(),
+            profile_dir: profile_dir(SOUNDCLOUD_PROFILE_ENV, SOUNDCLOUD_PROFILE, browser)?,
             browser_name: browser.name.to_owned(),
         }),
     })
@@ -208,15 +241,19 @@ pub(crate) fn default_profile_dirs() -> Vec<PathBuf> {
     let Ok(local) = env_dir("LOCALAPPDATA") else {
         return Vec::new();
     };
-    [YOUTUBE_MUSIC_PROFILE, APPLE_MUSIC_PROFILE]
-        .into_iter()
-        .flat_map(|name| BROWSERS.iter().map(move |browser| (name, browser)))
-        .map(|(name, browser)| {
-            local
-                .join("Attune")
-                .join(format!("{name}{}", browser.profile_suffix))
-        })
-        .collect()
+    [
+        YOUTUBE_MUSIC_PROFILE,
+        APPLE_MUSIC_PROFILE,
+        SOUNDCLOUD_PROFILE,
+    ]
+    .into_iter()
+    .flat_map(|name| BROWSERS.iter().map(move |browser| (name, browser)))
+    .map(|(name, browser)| {
+        local
+            .join("Attune")
+            .join(format!("{name}{}", browser.profile_suffix))
+    })
+    .collect()
 }
 
 #[cfg(test)]

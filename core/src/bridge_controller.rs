@@ -11,6 +11,7 @@ use std::{
 
 use chromiumoxide::cdp::{
     browser_protocol::{
+        emulation::SetFocusEmulationEnabledParams,
         log::{EnableParams as LogEnableParams, EventEntryAdded},
         page::{
             DialogType, EnableParams as PageEnableParams, EventFrameStartedLoading,
@@ -446,6 +447,20 @@ impl BridgeController {
         page.execute(no_auto_attach)
             .await
             .map_err(cdp("turn off worker auto-attach"))?;
+
+        // Chromium runs a hidden, silent page's timers once a second (later
+        // once a minute), and doesn't load a song in a window that was never
+        // shown: SoundCloud and YouTube Music then never started it, and
+        // each seek cost a second (measured live). It counts as in front from
+        // here on, also after the reload; the real focus stays where it is.
+        if self.config.awake_in_background {
+            if let Err(error) = page
+                .execute(SetFocusEmulationEnabledParams::new(true))
+                .await
+            {
+                warn!(%error, "Could not keep the page awake in the background");
+            }
+        }
 
         // Register listeners before reload.
         let mut binding_events = page
