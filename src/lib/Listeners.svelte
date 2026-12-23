@@ -24,12 +24,16 @@
   // Removing takes two presses, as leaving does; it can't be undone.
   const CONFIRM_MS = 3000;
   const DOUBLE_CLICK_MS = 400;
+  /** Room for a short name beside "Remove?", in a chip. */
+  const CONFIRM_WIDTH = 160;
   let confirming = $state<string | null>(null);
+  /** Keeps the card's size while it asks, so nothing moves under the mouse. */
+  let confirmWidth = $state(0);
   let confirmSince = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => clearTimeout(timer));
 
-  async function pressRemove(clientId: string) {
+  async function pressRemove(clientId: string, button: HTMLElement) {
     if (confirming === clientId) {
       if (Date.now() - confirmSince < DOUBLE_CLICK_MS) return;
       clearTimeout(timer);
@@ -38,6 +42,12 @@
       return;
     }
     clearTimeout(timer);
+    const card = button.closest("li");
+    if (card && list.el) {
+      // A short name's chip grows, but never so far that it wraps.
+      const room = list.el.getBoundingClientRect().right - card.getBoundingClientRect().left;
+      confirmWidth = Math.min(Math.max(card.offsetWidth, CONFIRM_WIDTH), room);
+    }
     confirming = clientId;
     confirmSince = Date.now();
     timer = setTimeout(() => (confirming = null), CONFIRM_MS);
@@ -51,8 +61,13 @@
       {@const colors = providerColors(person.provider, app.mode)}
       {@const isHost = person.clientId === status.hostClientId}
       {@const tags = [person.clientId === status.clientId && "you", isHost && "host"].filter(Boolean).join(" · ")}
+      {@const removable = status.canRemove && person.clientId !== status.clientId}
+      {@const asking = removable && confirming === person.clientId}
       <li
         class={badge.tone}
+        class:removable
+        class:asking
+        style:width={asking ? `${confirmWidth}px` : undefined}
         animate:flip={{ list }}
         in:fly={{ y: 10, duration: 360 }}
         out:fly={{ y: -6, duration: 160 }}
@@ -87,14 +102,12 @@
             <span class="words" class:quiet={badge.tone === "success"}>{badge.text}</span>
           </Swap>
         </span>
-        {#if status.canRemove && person.clientId !== status.clientId}
-          {@const asking = confirming === person.clientId}
+        {#if removable}
           <button
             class="remove"
-            class:confirm={asking}
             title="Remove"
             aria-label={asking ? `Remove ${person.displayName}?` : `Remove ${person.displayName}`}
-            onclick={() => pressRemove(person.clientId)}
+            onclick={(event) => pressRemove(person.clientId, event.currentTarget)}
           >
             {#if asking}Remove?{:else}<Icon name="userMinus" size={14} />{/if}
           </button>
@@ -115,6 +128,7 @@
   }
 
   li {
+    position: relative;
     display: flex;
     align-items: center;
     gap: 8px;
@@ -168,7 +182,9 @@
     flex: none;
     font-size: 12px;
     font-weight: 600;
-    transition: color var(--base);
+    transition:
+      color var(--base),
+      opacity var(--fast);
   }
   .words.quiet {
     position: absolute;
@@ -193,13 +209,16 @@
     color: var(--busy);
   }
 
+  /* In the state's place while the card is pointed at or focused. */
   .remove {
+    position: absolute;
+    top: calc(50% - 13px);
+    right: 5px;
     display: grid;
     flex: none;
     place-items: center;
     min-width: 26px;
     height: 26px;
-    margin-right: -7px;
     padding: 0 6px;
     border: 0;
     border-radius: 99px;
@@ -208,18 +227,43 @@
     font-size: 12px;
     font-weight: 600;
     white-space: nowrap;
+    opacity: 0;
     transition:
       background var(--fast),
-      color var(--fast);
+      color var(--fast),
+      opacity var(--fast);
+  }
+  .removable:is(:hover, :has(:focus-visible)) .remove {
+    opacity: 1;
+  }
+  .removable:is(:hover, :has(:focus-visible)) .state {
+    opacity: 0;
   }
   .remove:hover,
-  .remove.confirm {
+  .asking .remove {
     background: var(--danger-tint);
     color: var(--danger);
   }
-  /* Words need more room beside the round ends than the icon does. */
-  .remove.confirm {
+  /* "Remove?" replaces the state, and the name makes room for it. */
+  .asking .state {
+    display: none;
+  }
+  .asking .remove {
+    position: static;
+    margin: 0 -7px 0 auto;
     padding: 0 10px;
+    opacity: 1;
+  }
+  /* Nothing to point with: always there, next to the state. */
+  @media (hover: none) {
+    .remove {
+      position: static;
+      margin-right: -7px;
+      opacity: 1;
+    }
+    .removable .state {
+      opacity: 1 !important;
+    }
   }
 
   /* Wide: cards in a grid, the name over its tags, the state in words. */
