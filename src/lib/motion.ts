@@ -119,10 +119,13 @@ export function flip(
   return svelteFlip(node, { from: start, to }, { easing: travel, duration });
 }
 
-/** Eases an element's width, from what it is now to what it was just given. */
-export function easeWidth(node: Element, from: number, to: number) {
-  if (prefersReducedMotion.current || Math.abs(from - to) < 1) return;
-  node.animate([{ width: `${from}px` }, { width: `${to}px` }], { duration: 280, easing: TRAVEL_CSS });
+/** Eases an element's width, from what it was to what it was just given.
+ *  Resolves when it's there. */
+export async function easeWidth(node: Element, from: number, to: number) {
+  if (prefersReducedMotion.current) return;
+  // Also with nothing to ease: what goes with it takes as long.
+  const easing = node.animate([{ width: `${from}px` }, { width: `${to}px` }], { duration: 280, easing: TRAVEL_CSS });
+  await easing.finished.catch(() => {});
 }
 
 /** Moves an element from where it was to where it is now, keeping its shape. */

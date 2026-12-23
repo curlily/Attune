@@ -25,63 +25,79 @@
   // Removing takes two presses, as leaving does; it can't be undone.
   const CONFIRM_MS = 3000;
   const DOUBLE_CLICK_MS = 400;
+  const QUESTION_PADDING = 10;
+  /** What has to stay readable of a longer name beside the question. */
+  const NAME_ROOM = 48;
   let confirming = $state<string | null>(null);
-  /** How far a chip that asks lies over its neighbours, in a full line. */
-  let overlap = $state({ left: 0, right: 0 });
-  /** The state's width: the question takes at least that, so the button
-   *  never moves out from under the mouse. */
-  let stateWidth = $state(0);
+  /** The cards that ask or just did, by client ID. They keep their size, so
+   *  nothing beside them moves: the question opens inside. */
+  let held = $state<Record<string, Held>>({});
+  interface Held {
+    card: number;
+    /** The width of the card's end at rest, and while it asks. */
+    rest: number;
+    end: number;
+    /** Too short a card for its name and the question: this takes all of it. */
+    fills: boolean;
+    padding: number;
+  }
   let confirmSince = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => clearTimeout(timer));
 
-  /** Ask about someone, or no one. The end of each card involved eases
-   *  between its state's width and the question's. */
+  const endOf = (id: string) => list.el?.querySelector<HTMLElement>(`[data-end="${CSS.escape(id)}"]`);
+
+  /** Ask about someone, or no one. */
   async function ask(clientId: string | null) {
     clearTimeout(timer);
-    const ends = [confirming, clientId].flatMap((id) => {
-      const end = list.el?.querySelector<HTMLElement>(`[data-end="${CSS.escape(id ?? "")}"]`);
-      return end ? [{ id, end, from: end.getBoundingClientRect().width }] : [];
-    });
+    const before = confirming;
+    const closing = before === null ? null : endOf(before);
+    const from = closing?.getBoundingClientRect().width ?? 0;
+    const opening = clientId === null ? null : endOf(clientId);
+    const openFrom = opening?.getBoundingClientRect().width ?? 0;
+    // Measured before anything changes, or as it was if it's still closing.
+    const card = clientId && (held[clientId]?.card ?? opening?.closest("li")?.getBoundingClientRect().width);
+
     confirming = clientId;
-    overlap = { left: 0, right: 0 };
     if (clientId) {
       confirmSince = Date.now();
       timer = setTimeout(() => void ask(null), CONFIRM_MS);
     }
     await tick();
-    for (const { id, end, from } of ends) {
-      const state = end.querySelector<HTMLElement>(".state")!.offsetWidth;
-      const to = id === clientId ? Math.max(state, questionWidth(end)) : state;
-      if (id === clientId) {
-        stateWidth = state;
-        overlap = overlapFor(end.closest("li")!, to - from);
-      }
-      easeWidth(end, from, to);
+    if (before && closing) {
+      for (const easing of closing.getAnimations()) easing.cancel();
+      void easeWidth(closing, from, closing.offsetWidth).then(() => {
+        // Unless it was asked about again on the way.
+        if (confirming !== before && !closing.getAnimations().length) delete held[before];
+      });
+    } else if (before) {
+      delete held[before];
+    }
+    if (clientId && opening && card) {
+      held[clientId] = fit(opening, card, held[clientId]?.rest ?? openFrom);
+      await tick();
+      void easeWidth(opening, openFrom, held[clientId].end);
     }
   }
 
-  /** The button's width once "Remove?" has rolled in, less what it takes of
-   *  the card's padding. */
-  function questionWidth(end: HTMLElement): number {
+  /** How the question fits in a card `card` px wide. */
+  function fit(end: HTMLElement, card: number, rest: number): Held {
+    const li = end.closest("li")!;
+    const name = li.querySelector<HTMLElement>(".name")!;
     const button = end.querySelector<HTMLElement>(".remove")!;
-    const words = button.querySelector<HTMLElement>(".question")!;
-    return words.offsetWidth + 2 * QUESTION_PADDING + parseFloat(getComputedStyle(button).marginRight);
-  }
-  const QUESTION_PADDING = 10;
-
-  /** A chip grows into the free end of its line. What doesn't fit there goes
-   *  over the chip beside it, so that no chip changes lines. */
-  function overlapFor(card: HTMLElement, growth: number): { left: number; right: number } {
-    const none = { left: 0, right: 0 };
-    if (!list.el || getComputedStyle(list.el).display !== "flex") return none;
-    const line = [...list.el.children].filter((other) => (other as HTMLElement).offsetTop === card.offsetTop);
-    const last = line[line.length - 1];
-    const width = list.el.clientWidth;
-    const free = list.el.getBoundingClientRect().right - last.getBoundingClientRect().right;
-    const over = Math.ceil(Math.min(growth, width - card.offsetWidth) - free);
-    if (over <= 0) return none;
-    return card === last ? { left: over, right: 0 } : { left: 0, right: over };
+    const words = button.querySelector<HTMLElement>(".question")!.offsetWidth;
+    // The button reaches into the card's padding on the right.
+    const out = -parseFloat(getComputedStyle(button).right);
+    const { paddingRight, columnGap } = getComputedStyle(li);
+    const beside = Math.max(rest, words + 2 * QUESTION_PADDING - out);
+    const nameAt = name.getBoundingClientRect().left - li.getBoundingClientRect().left;
+    const room = card - nameAt - parseFloat(columnGap) - beside - parseFloat(paddingRight);
+    // Give or take a pixel: `scrollWidth` is rounded.
+    if (room + 1 >= Math.min(name.scrollWidth, NAME_ROOM)) {
+      return { card, rest, end: beside, fills: false, padding: QUESTION_PADDING };
+    }
+    const inset = parseFloat(paddingRight) - out;
+    return { card, rest, end: rest, fills: true, padding: (card - 2 * inset - words) / 2 };
   }
 
   async function pressRemove(clientId: string) {
@@ -113,12 +129,14 @@
       {@const tags = [person.clientId === status.clientId && "you", isHost && "host"].filter(Boolean).join(" · ")}
       {@const removable = status.canRemove && person.clientId !== status.clientId}
       {@const asking = removable && confirming === person.clientId}
+      {@const hold = held[person.clientId]}
       <li
         class={badge.tone}
         class:removable
         class:asking
-        style:margin-left={asking && overlap.left ? `${-overlap.left}px` : undefined}
-        style:margin-right={asking && overlap.right ? `${-overlap.right}px` : undefined}
+        class:fills={asking && hold?.fills}
+        class:closing={hold && !asking}
+        style:width={hold ? `${hold.card}px` : undefined}
         animate:flip={{ list }}
         in:fly={{ y: 10, duration: 360 }}
         out:fly={{ y: -6, duration: 160 }}
@@ -147,7 +165,7 @@
             >
           {/if}
         </span>
-        <span class="end" data-end={person.clientId} style:min-width={asking ? `${stateWidth}px` : undefined}>
+        <span class="end" data-end={person.clientId} style:width={asking && hold ? `${hold.end}px` : undefined}>
           <span class="state">
             <Swap value={badge.text}>
               <Icon name={badge.icon} size={14} />
@@ -158,6 +176,7 @@
             <button
               class="remove"
               title="Remove"
+              style:padding-inline={asking && hold ? `${hold.padding}px` : undefined}
               aria-label={asking ? `Remove ${person.displayName}?` : `Remove ${person.displayName}`}
               onclick={() => pressRemove(person.clientId)}
               onkeydown={onKey}
@@ -197,8 +216,7 @@
     box-shadow: 0 0 0 1px var(--border);
     transition:
       background var(--move),
-      box-shadow var(--move),
-      margin var(--move) var(--ease-travel);
+      box-shadow var(--move);
   }
   /* Catching up stands out: its own tint and edge, not colour alone. */
   li.busy {
@@ -210,6 +228,15 @@
     box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 35%, transparent);
   }
 
+  .logo,
+  .who {
+    transition: opacity var(--base) 80ms;
+  }
+  /* A short card has room for the question only. */
+  .fills :is(.logo, .who) {
+    opacity: 0;
+    transition: opacity var(--fast);
+  }
   .logo {
     display: grid;
     flex: none;
@@ -233,8 +260,7 @@
     font-size: 12px;
   }
 
-  /* The state, and the button that takes its place: both keep to the right
-     edge, and only the one that counts gives the card's end its width. */
+  /* The state, with the button over it: both keep to the right edge. */
   .end {
     position: relative;
     display: flex;
@@ -321,41 +347,26 @@
   .remove:active {
     scale: 0.94;
   }
-  .asking .remove {
-    position: relative;
-    right: 0;
-    margin-right: var(--out);
-    padding: 0 10px;
-  }
-  .asking .state {
-    position: absolute;
-    right: 0;
-  }
-  /* Over its neighbours, if it has to be: nothing shows through. */
-  li.asking {
-    z-index: 1;
-  }
-  li.busy.asking {
-    background: color-mix(in srgb, var(--busy) 13%, var(--bg));
-  }
-  li.danger.asking {
-    background: color-mix(in srgb, var(--danger) 13%, var(--bg));
-  }
   /* Nothing to point with: always there, after the state. */
   @media (hover: none) {
     .end {
       gap: 4px;
     }
     .remove {
-      position: relative;
-      right: 0;
-      margin-right: var(--out);
       opacity: 1;
       transform: none;
       pointer-events: auto;
     }
-    .removable:not(.asking) .state {
+    li:not(.asking) .remove {
+      position: relative;
+      right: 0;
+      margin-right: var(--out);
+    }
+    .removable:not(.asking, .closing) .state {
       opacity: 1 !important;
+    }
+    .closing .state {
+      opacity: 0;
     }
   }
 
