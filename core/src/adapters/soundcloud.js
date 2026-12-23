@@ -368,9 +368,11 @@
     }
 
     /**
-     * Load Sound models for track IDs. One `trackBatch` request; an ID the
-     * batch doesn't return is left out of the map. Loaded Sounds are kept so
-     * the same track isn't fetched twice.
+     * Load Sound models for track IDs. An ID SoundCloud doesn't return is
+     * left out of the map. Loaded Sounds are kept so the same track isn't
+     * fetched twice. SoundCloud refuses more than `DETAILS_BATCH` at once
+     * (status 400, seen live: a long queue never loaded, and each resync
+     * asked for the same). Batches that load count even if another fails.
      */
     const soundCache = new Map();
 
@@ -382,12 +384,20 @@
             else if (!missing.includes(id)) missing.push(id);
         }
         if (missing.length) {
-            const body = await withTimeout(
-                callBody("trackBatch", {}, { ids: missing.join(",") }),
-                "SoundCloud took too long to load tracks",
-            );
-            const list = Array.isArray(body) ? body : body?.collection ?? [];
-            const byId = new Map(list.map(data => [String(data.id), data]));
+            const batches = [];
+            for (let start = 0; start < missing.length; start += DETAILS_BATCH) {
+                batches.push(withTimeout(
+                    callBody("trackBatch", {}, { ids: missing.slice(start, start + DETAILS_BATCH).join(",") }),
+                    "SoundCloud took too long to load tracks",
+                ));
+            }
+            const results = await Promise.allSettled(batches);
+            const failed = results.find(result => result.status === "rejected");
+            if (failed && !found.size && results.every(result => result.status === "rejected")) throw failed.reason;
+            if (failed) console.warn("[Attune]", failed.reason.message);
+            const byId = new Map(results
+                .flatMap(({ value: body }) => (Array.isArray(body) ? body : body?.collection ?? []))
+                .map(data => [String(data.id), data]));
             for (const id of missing) {
                 const data = byId.get(id);
                 if (!data) continue;

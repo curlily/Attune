@@ -264,6 +264,10 @@ function createSoundcloud() {
             }
             if (name === "trackBatch") {
                 requests.push(`batch:${query.ids}`);
+                // Seen live: more than 50 at once are refused.
+                if (String(query.ids).split(",").length > 50) {
+                    return Promise.reject(Object.assign(new Error("Bad Request"), { status: 400 }));
+                }
                 const body = String(query.ids)
                     .split(",")
                     .map(id => BY_ID.get(id))
@@ -906,6 +910,19 @@ test("A playlist started into an advertisement is shared, also if its details co
     await sleep(2_000);
     const order = events.filter(event => event.type !== "PlaystateChange").map(event => event.data.type ?? event.data.active);
     assert.deepEqual(order, [true, "queue.replace", false]);
+}));
+
+test("A long queue is loaded in batches SoundCloud accepts", () => withAdapter(async ({ bridge, page }) => {
+    const songs = Array.from({ length: 120 }, (_, index) => {
+        const song = { ...CATALOG.a, id: 1_000 + index, title: `Long ${index}` };
+        CATALOG[`long${index}`] = song;
+        BY_ID.set(String(song.id), song);
+        return { entryId: `l${index}`, track: { title: song.title, artists: ["Artist A"], provider: "SoundCloud", providerTrackId: String(song.id) } };
+    });
+    const outcome = await bridge.applySnapshot({ queue: songs, currentEntryId: "l0", playback: playback(false) });
+    assert.deepEqual([...outcome.unavailableEntryIds], []);
+    assert.equal(bridge.getState().queue.length, 120);
+    assert.ok(page.requests.filter(request => request.startsWith("batch:")).every(request => request.split(",").length <= 50));
 }));
 
 test("Odd text in an upload can't get the queue refused", () => withAdapter(async ({ bridge, page }) => {
