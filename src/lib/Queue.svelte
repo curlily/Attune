@@ -15,6 +15,11 @@
   /** Longer queues show this many and a count of the rest. */
   const SHOWN = 150;
 
+  /** Dragging this close to the edge of what's in view scrolls the list,
+   *  faster the closer it gets (px, px per second). */
+  const EDGE = 48;
+  const EDGE_SPEED = 900;
+
   /** How long a change made here may take to show in the session. */
   const CONFIRM_MS = 3000;
 
@@ -57,6 +62,9 @@
     entryId: string;
     from: number;
     startY: number;
+    pointerY: number;
+    /** Where on the list it was picked up, from the list's top. */
+    grabbedAt: number;
     dy: number;
   }
   let drag = $state<Drag | null>(null);
@@ -76,28 +84,96 @@
   // row's element, which loses pointer capture, and a quick drag left the
   // grip behind and stopped getting moves.
   function startDrag(event: PointerEvent, item: QueueItem) {
-    if (event.button !== 0 || !app.canControl) return;
+    if (event.button !== 0 || !app.canControl || !list.el) return;
     event.preventDefault();
     const from = order.findIndex((entry) => entry.entryId === item.entryId);
-    drag = { entryId: item.entryId, from, startY: event.clientY, dy: 0 };
+    const y = event.clientY;
+    drag = { entryId: item.entryId, from, startY: y, pointerY: y, grabbedAt: y - listTop(), dy: 0 };
+    scroller = findScroller(list.el);
     window.addEventListener("pointermove", moveDrag);
     window.addEventListener("pointerup", endDrag);
     window.addEventListener("pointercancel", endDrag);
+    window.addEventListener("wheel", wheelDrag, { passive: false });
+    // Scroll events don't bubble; capturing sees them from any box.
+    window.addEventListener("scroll", follow, true);
+    edgeAt = undefined;
+    edgeFrame = requestAnimationFrame(scrollAtEdge);
   }
 
   function stopListening() {
     window.removeEventListener("pointermove", moveDrag);
     window.removeEventListener("pointerup", endDrag);
     window.removeEventListener("pointercancel", endDrag);
+    window.removeEventListener("wheel", wheelDrag);
+    window.removeEventListener("scroll", follow, true);
+    cancelAnimationFrame(edgeFrame);
   }
   $effect(() => stopListening);
 
   function moveDrag(event: PointerEvent) {
     if (!drag) return;
-    drag.dy = event.clientY - drag.startY;
+    drag.pointerY = event.clientY;
+    follow();
+  }
+
+  const listTop = () => list.el?.getBoundingClientRect().top ?? 0;
+
+  /** Put the dragged row under the pointer, wherever the list has scrolled.
+   *  It stays within the list: past the end it would make the list longer,
+   *  and scrolling to the end would never get there. */
+  function follow() {
+    if (!drag) return;
+    const dy = drag.pointerY - listTop() - drag.grabbedAt;
+    drag.dy = Math.max(-drag.from * ROW, Math.min((clamp(Infinity) - drag.from) * ROW, dy));
     const target = clamp(drag.from + Math.round(drag.dy / ROW));
     const current = order.findIndex((entry) => entry.entryId === drag!.entryId);
     if (target !== current) order = reorder(order, current, target);
+  }
+
+  /** What scrolls the list: its section, or the whole page in a short window. */
+  let scroller: HTMLElement | null = null;
+  function findScroller(from: HTMLElement): HTMLElement | null {
+    for (let el = from.parentElement; el; el = el.parentElement) {
+      // A lifted last row reaches a pixel past its box: that's no scrolling.
+      if (el.scrollHeight > el.clientHeight + 1 && /auto|scroll/.test(getComputedStyle(el).overflowY)) return el;
+    }
+    return null;
+  }
+
+  /** The wheel scrolls the list even with the pointer dragged off it. */
+  function wheelDrag(event: WheelEvent) {
+    if (!scroller || event.ctrlKey || scroller.contains(event.target as Node)) return;
+    event.preventDefault();
+    scroller.scrollBy({ top: event.deltaY });
+  }
+
+  let edgeFrame = 0;
+  let edgeAt: number | undefined;
+  /** Scrolling still owed: less than a pixel would be rounded away. */
+  let edgeRest = 0;
+  function scrollAtEdge(now: number) {
+    edgeFrame = requestAnimationFrame(scrollAtEdge);
+    const seconds = Math.min(now - (edgeAt ?? now), 50) / 1000;
+    edgeAt = now;
+    if (!drag || !scroller) return;
+    const speed = edgeSpeed(drag, scroller.getBoundingClientRect());
+    edgeRest = speed === 0 ? 0 : edgeRest + speed * seconds;
+    const by = Math.trunc(edgeRest);
+    if (by === 0) return;
+    edgeRest -= by;
+    scroller.scrollTop += by;
+    follow();
+  }
+
+  /** Only towards the edge it was dragged to: picking up the last row in
+   *  view doesn't scroll by itself. */
+  function edgeSpeed({ pointerY, startY }: Drag, { top, bottom }: DOMRect): number {
+    const above = top + EDGE - pointerY;
+    const below = pointerY - (bottom - EDGE);
+    const eased = (depth: number) => Math.min(depth / EDGE, 1) ** 2 * EDGE_SPEED;
+    if (above > 0 && pointerY < startY) return -eased(above);
+    if (below > 0 && pointerY > startY) return eased(below);
+    return 0;
   }
 
   async function endDrag() {
@@ -186,7 +262,7 @@
   {#if order.length === 0}
     <p class="empty muted" in:fly={{ y: 6, duration: 300 }}><Icon name="music" size={14} /> Nothing up next</p>
   {/if}
-  <ol bind:this={list.el} style:--row="{ROW}px">
+  <ol bind:this={list.el} class:sorting={drag !== null} style:--row="{ROW}px">
     {#each visibleItems as item (item.entryId)}
       {@const warning = warnings.get(item.entryId)}
       <li
@@ -260,6 +336,11 @@
     margin: 0;
     padding: 0;
     list-style: none;
+  }
+
+  /* The browser would scroll along with a row that changes places. */
+  ol.sorting {
+    overflow-anchor: none;
   }
 
   /* The cover sits under the section's title; the row's fill reaches past
