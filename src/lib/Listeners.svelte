@@ -1,5 +1,6 @@
 <script lang="ts">
-  import { ListPlace, flip, fly } from "./motion";
+  import { tick } from "svelte";
+  import { ListPlace, easeWidth, flip, fly } from "./motion";
   import { api, errorText, type RuntimeStatus } from "./api";
   import Icon from "./Icon.svelte";
   import { PROVIDER_NAMES, app } from "./app.svelte";
@@ -24,33 +25,82 @@
   // Removing takes two presses, as leaving does; it can't be undone.
   const CONFIRM_MS = 3000;
   const DOUBLE_CLICK_MS = 400;
-  /** Room for a short name beside "Remove?", in a chip. */
-  const CONFIRM_WIDTH = 160;
   let confirming = $state<string | null>(null);
-  /** Keeps the card's size while it asks, so nothing moves under the mouse. */
-  let confirmWidth = $state(0);
+  /** How far a chip that asks lies over its neighbours, in a full line. */
+  let overlap = $state({ left: 0, right: 0 });
+  /** The state's width: the question takes at least that, so the button
+   *  never moves out from under the mouse. */
+  let stateWidth = $state(0);
   let confirmSince = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => () => clearTimeout(timer));
 
-  async function pressRemove(clientId: string, button: HTMLElement) {
-    if (confirming === clientId) {
-      if (Date.now() - confirmSince < DOUBLE_CLICK_MS) return;
-      clearTimeout(timer);
-      confirming = null;
-      await api.removeParticipant(clientId).catch((error) => app.toast(errorText(error), "error"));
-      return;
-    }
+  /** Ask about someone, or no one. The end of each card involved eases
+   *  between its state's width and the question's. */
+  async function ask(clientId: string | null) {
     clearTimeout(timer);
-    const card = button.closest("li");
-    if (card && list.el) {
-      // A short name's chip grows, but never so far that it wraps.
-      const room = list.el.getBoundingClientRect().right - card.getBoundingClientRect().left;
-      confirmWidth = Math.min(Math.max(card.offsetWidth, CONFIRM_WIDTH), room);
-    }
+    const ends = [confirming, clientId].flatMap((id) => {
+      const end = list.el?.querySelector<HTMLElement>(`[data-end="${CSS.escape(id ?? "")}"]`);
+      return end ? [{ id, end, from: end.getBoundingClientRect().width }] : [];
+    });
     confirming = clientId;
-    confirmSince = Date.now();
-    timer = setTimeout(() => (confirming = null), CONFIRM_MS);
+    overlap = { left: 0, right: 0 };
+    if (clientId) {
+      confirmSince = Date.now();
+      timer = setTimeout(() => void ask(null), CONFIRM_MS);
+    }
+    await tick();
+    for (const { id, end, from } of ends) {
+      const state = end.querySelector<HTMLElement>(".state")!.offsetWidth;
+      const to = id === clientId ? Math.max(state, questionWidth(end)) : state;
+      if (id === clientId) {
+        stateWidth = state;
+        overlap = overlapFor(end.closest("li")!, to - from);
+      }
+      easeWidth(end, from, to);
+    }
+  }
+
+  /** The button's width once "Remove?" has rolled in, less what it takes of
+   *  the card's padding. */
+  function questionWidth(end: HTMLElement): number {
+    const button = end.querySelector<HTMLElement>(".remove")!;
+    const words = button.querySelector<HTMLElement>(".question")!;
+    return words.offsetWidth + 2 * QUESTION_PADDING + parseFloat(getComputedStyle(button).marginRight);
+  }
+  const QUESTION_PADDING = 10;
+
+  /** A chip grows into the free end of its line. What doesn't fit there goes
+   *  over the chip beside it, so that no chip changes lines. */
+  function overlapFor(card: HTMLElement, growth: number): { left: number; right: number } {
+    const none = { left: 0, right: 0 };
+    if (!list.el || getComputedStyle(list.el).display !== "flex") return none;
+    const line = [...list.el.children].filter((other) => (other as HTMLElement).offsetTop === card.offsetTop);
+    const last = line[line.length - 1];
+    const width = list.el.clientWidth;
+    const free = list.el.getBoundingClientRect().right - last.getBoundingClientRect().right;
+    const over = Math.ceil(Math.min(growth, width - card.offsetWidth) - free);
+    if (over <= 0) return none;
+    return card === last ? { left: over, right: 0 } : { left: 0, right: over };
+  }
+
+  async function pressRemove(clientId: string) {
+    if (confirming !== clientId) return ask(clientId);
+    if (Date.now() - confirmSince < DOUBLE_CLICK_MS) return;
+    // It keeps asking until the card goes, so the button doesn't turn back
+    // on its way out; the timer puts it back if they're still here.
+    try {
+      await api.removeParticipant(clientId);
+    } catch (error) {
+      app.toast(errorText(error), "error");
+      if (confirming === clientId) void ask(null);
+    }
+  }
+
+  function onKey(event: KeyboardEvent) {
+    if (event.key !== "Escape" || confirming === null) return;
+    event.preventDefault();
+    void ask(null);
   }
 </script>
 
@@ -67,7 +117,8 @@
         class={badge.tone}
         class:removable
         class:asking
-        style:width={asking ? `${confirmWidth}px` : undefined}
+        style:margin-left={asking && overlap.left ? `${-overlap.left}px` : undefined}
+        style:margin-right={asking && overlap.right ? `${-overlap.right}px` : undefined}
         animate:flip={{ list }}
         in:fly={{ y: 10, duration: 360 }}
         out:fly={{ y: -6, duration: 160 }}
@@ -96,22 +147,27 @@
             >
           {/if}
         </span>
-        <span class="state">
-          <Swap value={badge.text}>
-            <Icon name={badge.icon} size={14} />
-            <span class="words" class:quiet={badge.tone === "success"}>{badge.text}</span>
-          </Swap>
+        <span class="end" data-end={person.clientId} style:min-width={asking ? `${stateWidth}px` : undefined}>
+          <span class="state">
+            <Swap value={badge.text}>
+              <Icon name={badge.icon} size={14} />
+              <span class="words" class:quiet={badge.tone === "success"}>{badge.text}</span>
+            </Swap>
+          </span>
+          {#if removable}
+            <button
+              class="remove"
+              title="Remove"
+              aria-label={asking ? `Remove ${person.displayName}?` : `Remove ${person.displayName}`}
+              onclick={() => pressRemove(person.clientId)}
+              onkeydown={onKey}
+            >
+              <Swap value={asking} end>
+                {#if asking}<span class="question">Remove?</span>{:else}<Icon name="userMinus" size={14} />{/if}
+              </Swap>
+            </button>
+          {/if}
         </span>
-        {#if removable}
-          <button
-            class="remove"
-            title="Remove"
-            aria-label={asking ? `Remove ${person.displayName}?` : `Remove ${person.displayName}`}
-            onclick={(event) => pressRemove(person.clientId, event.currentTarget)}
-          >
-            {#if asking}Remove?{:else}<Icon name="userMinus" size={14} />{/if}
-          </button>
-        {/if}
       </li>
     {/each}
   </ul>
@@ -133,6 +189,7 @@
     align-items: center;
     gap: 8px;
     min-width: 0;
+    max-width: 100%;
     height: 36px;
     padding: 0 12px 0 10px;
     border-radius: 99px;
@@ -140,7 +197,8 @@
     box-shadow: 0 0 0 1px var(--border);
     transition:
       background var(--move),
-      box-shadow var(--move);
+      box-shadow var(--move),
+      margin var(--move) var(--ease-travel);
   }
   /* Catching up stands out: its own tint and edge, not colour alone. */
   li.busy {
@@ -175,6 +233,15 @@
     font-size: 12px;
   }
 
+  /* The state, and the button that takes its place: both keep to the right
+     edge, and only the one that counts gives the card's end its width. */
+  .end {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex: none;
+  }
   .state {
     display: inline-flex;
     align-items: center;
@@ -209,15 +276,15 @@
     color: var(--busy);
   }
 
-  /* In the state's place while the card is pointed at or focused. */
+  /* In the state's place while the card is pointed at or focused; it slides
+     in as the queue's tools do. */
   .remove {
+    --out: -7px; /* into the card's padding: the icon sits where the tick was */
     position: absolute;
-    top: calc(50% - 13px);
-    right: 5px;
-    display: grid;
+    right: var(--out);
+    display: inline-flex;
+    align-items: center;
     flex: none;
-    place-items: center;
-    min-width: 26px;
     height: 26px;
     padding: 0 6px;
     border: 0;
@@ -228,15 +295,22 @@
     font-weight: 600;
     white-space: nowrap;
     opacity: 0;
+    transform: translateX(4px);
+    pointer-events: none;
     transition:
-      background var(--fast),
-      color var(--fast),
-      opacity var(--fast);
+      background var(--base),
+      color var(--base),
+      opacity var(--fast),
+      padding var(--move) var(--ease-travel),
+      scale var(--fast) var(--ease-out),
+      transform var(--base) var(--ease-arrive);
   }
-  .removable:is(:hover, :has(:focus-visible)) .remove {
+  .removable:is(:hover, .asking, :has(:focus-visible)) .remove {
     opacity: 1;
+    transform: none;
+    pointer-events: auto;
   }
-  .removable:is(:hover, :has(:focus-visible)) .state {
+  .removable:is(:hover, .asking, :has(:focus-visible)) .state {
     opacity: 0;
   }
   .remove:hover,
@@ -244,24 +318,43 @@
     background: var(--danger-tint);
     color: var(--danger);
   }
-  /* "Remove?" replaces the state, and the name makes room for it. */
-  .asking .state {
-    display: none;
+  .remove:active {
+    scale: 0.94;
   }
   .asking .remove {
-    position: static;
-    margin: 0 -7px 0 auto;
+    position: relative;
+    right: 0;
+    margin-right: var(--out);
     padding: 0 10px;
-    opacity: 1;
   }
-  /* Nothing to point with: always there, next to the state. */
+  .asking .state {
+    position: absolute;
+    right: 0;
+  }
+  /* Over its neighbours, if it has to be: nothing shows through. */
+  li.asking {
+    z-index: 1;
+  }
+  li.busy.asking {
+    background: color-mix(in srgb, var(--busy) 13%, var(--bg));
+  }
+  li.danger.asking {
+    background: color-mix(in srgb, var(--danger) 13%, var(--bg));
+  }
+  /* Nothing to point with: always there, after the state. */
   @media (hover: none) {
-    .remove {
-      position: static;
-      margin-right: -7px;
-      opacity: 1;
+    .end {
+      gap: 4px;
     }
-    .removable .state {
+    .remove {
+      position: relative;
+      right: 0;
+      margin-right: var(--out);
+      opacity: 1;
+      transform: none;
+      pointer-events: auto;
+    }
+    .removable:not(.asking) .state {
       opacity: 1 !important;
     }
   }

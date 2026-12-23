@@ -4,8 +4,11 @@
 
   // A label that changes in place: when `value` changes, the old contents
   // roll out as the new roll in, and the width eases between the two, so
-  // what's beside it moves along instead of jumping.
-  let { value, children }: { value: unknown; children: Snippet } = $props();
+  // what's beside it moves along instead of jumping. `end`: it's pinned at
+  // its right edge and grows from there, the new contents coming once most of
+  // their room is open.
+  const LATE_MS = 60;
+  let { value, end = false, children }: { value: unknown; end?: boolean; children: Snippet } = $props();
 
   let width = $state<number | null>(null);
   let newest: HTMLElement | undefined;
@@ -21,9 +24,9 @@
   }
 </script>
 
-<span class="swap" style:width={width === null ? null : `${width}px`}>
+<span class="swap" class:end style:width={width === null ? null : `${width}px`}>
   {#key value}
-    <span class="face" use:measure in:roll out:roll={{ quick: true }}>{@render children()}</span>
+    <span class="face" use:measure in:roll={{ delay: end ? LATE_MS : 0 }} out:roll={{ quick: true }}>{@render children()}</span>
   {/key}
 </span>
 
@@ -44,5 +47,8 @@
     align-items: center;
     gap: inherit;
     width: max-content;
+  }
+  .end {
+    justify-content: end;
   }
 </style>

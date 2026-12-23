@@ -40,8 +40,8 @@ export function fly(node: Element, params?: FlyParams): TransitionConfig {
 
 /** Contents trading places: the new in from below, the old out above and
  *  quicker, so the two barely overlap. */
-export function roll(node: Element, { by = 7, quick = false } = {}): TransitionConfig {
-  return fly(node, { y: quick ? -by : by, duration: quick ? 130 : 240 });
+export function roll(node: Element, { by = 7, quick = false, delay = 0 } = {}): TransitionConfig {
+  return fly(node, { y: quick ? -by : by, delay, duration: quick ? 130 : 240 });
 }
 
 /** Text shows only once most of its room is there, so a moving edge never
@@ -117,6 +117,12 @@ export function flip(
   const still = Math.abs(start.x - to.x) < 1 && Math.abs(start.y - to.y) < 1;
   if (still || prefersReducedMotion.current) return { duration: 0 };
   return svelteFlip(node, { from: start, to }, { easing: travel, duration });
+}
+
+/** Eases an element's width, from what it is now to what it was just given. */
+export function easeWidth(node: Element, from: number, to: number) {
+  if (prefersReducedMotion.current || Math.abs(from - to) < 1) return;
+  node.animate([{ width: `${from}px` }, { width: `${to}px` }], { duration: 280, easing: TRAVEL_CSS });
 }
 
 /** Moves an element from where it was to where it is now, keeping its shape. */
