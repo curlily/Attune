@@ -1,6 +1,6 @@
 <script lang="ts">
   import { ListPlace, flip, fly } from "./motion";
-  import type { RuntimeStatus } from "./api";
+  import { api, errorText, type RuntimeStatus } from "./api";
   import Icon from "./Icon.svelte";
   import { PROVIDER_NAMES, app } from "./app.svelte";
   import ProviderLogo from "./ProviderLogo.svelte";
@@ -20,6 +20,28 @@
     void status.participants;
     list.remember();
   });
+
+  // Removing takes two presses, as leaving does; it can't be undone.
+  const CONFIRM_MS = 3000;
+  const DOUBLE_CLICK_MS = 400;
+  let confirming = $state<string | null>(null);
+  let confirmSince = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  $effect(() => () => clearTimeout(timer));
+
+  async function pressRemove(clientId: string) {
+    if (confirming === clientId) {
+      if (Date.now() - confirmSince < DOUBLE_CLICK_MS) return;
+      clearTimeout(timer);
+      confirming = null;
+      await api.removeParticipant(clientId).catch((error) => app.toast(errorText(error), "error"));
+      return;
+    }
+    clearTimeout(timer);
+    confirming = clientId;
+    confirmSince = Date.now();
+    timer = setTimeout(() => (confirming = null), CONFIRM_MS);
+  }
 </script>
 
 <Section title="Listening" count={status.participants.length}>
@@ -65,6 +87,18 @@
             <span class="words" class:quiet={badge.tone === "success"}>{badge.text}</span>
           </Swap>
         </span>
+        {#if status.canRemove && person.clientId !== status.clientId}
+          {@const asking = confirming === person.clientId}
+          <button
+            class="remove"
+            class:confirm={asking}
+            title="Remove"
+            aria-label={asking ? `Remove ${person.displayName}?` : `Remove ${person.displayName}`}
+            onclick={() => pressRemove(person.clientId)}
+          >
+            {#if asking}Remove?{:else}<Icon name="userMinus" size={14} />{/if}
+          </button>
+        {/if}
       </li>
     {/each}
   </ul>
@@ -157,6 +191,31 @@
   }
   .busy .state {
     color: var(--busy);
+  }
+
+  .remove {
+    display: grid;
+    flex: none;
+    place-items: center;
+    min-width: 26px;
+    height: 26px;
+    margin-right: -7px;
+    padding: 0 6px;
+    border: 0;
+    border-radius: 99px;
+    background: transparent;
+    color: var(--text-3);
+    font-size: 12px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition:
+      background var(--fast),
+      color var(--fast);
+  }
+  .remove:hover,
+  .remove.confirm {
+    background: var(--danger-tint);
+    color: var(--danger);
   }
 
   /* Wide: cards in a grid, the name over its tags, the state in words. */

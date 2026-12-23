@@ -172,7 +172,7 @@ async fn start(app: AppHandle, state: &AppState, entry: Entry) -> Result<Session
                     if matches!(
                         error,
                         attune_core::Error::Remote {
-                            code: ErrorCode::InvalidCredentials,
+                            code: ErrorCode::InvalidCredentials | ErrorCode::Removed,
                             ..
                         }
                     ) {
@@ -311,6 +311,21 @@ pub(crate) async fn toggle_following(state: &AppState) -> Result<(), AppError> {
 #[tauri::command]
 pub async fn leave_session(state: State<'_, AppState>) -> Result<(), AppError> {
     leave(&state).await
+}
+
+/// As host, take someone out of the session for as long as it runs.
+#[tauri::command]
+pub async fn remove_participant(
+    state: State<'_, AppState>,
+    client_id: String,
+) -> Result<(), AppError> {
+    let session = state.session.lock().await;
+    session
+        .as_ref()
+        .ok_or(AppError::NotInSession)?
+        .remove_participant(client_id)
+        .await?;
+    Ok(())
 }
 
 /// Stop following without leaving.

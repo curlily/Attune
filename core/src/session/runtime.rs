@@ -300,6 +300,8 @@ enum Command {
     Resync,
     /// This user's "Allow others to change what's playing".
     AllowOthers(bool),
+    /// The host removes someone, by client ID.
+    Remove(String, oneshot::Sender<Result<()>>),
     Edit(QueueEdit, oneshot::Sender<Result<()>>),
     /// The user switched autoplay in Attune.
     Autoplay(bool, oneshot::Sender<Result<()>>),
@@ -457,6 +459,16 @@ impl SessionRuntime {
             .send(Command::AllowOthers(allowed))
             .await
             .map_err(|_| Error::SessionClosed)
+    }
+
+    /// As host, take someone out of the session for as long as it runs.
+    pub async fn remove_participant(&self, client_id: String) -> Result<()> {
+        let (reply, response) = oneshot::channel();
+        self.commands
+            .send(Command::Remove(client_id, reply))
+            .await
+            .map_err(|_| Error::SessionClosed)?;
+        response.await.map_err(|_| Error::SessionClosed)?
     }
 
     /// Switch the music app's own autoplay, as its own switch would. Only
@@ -656,6 +668,7 @@ impl<B: ProviderBridge> Worker<B> {
             participants: Vec::new(),
             warnings: Vec::new(),
             host_client_id: None,
+            can_remove: false,
             others_can_control: true,
             repeat: Default::default(),
             autoplay: false,
@@ -802,6 +815,10 @@ impl<B: ProviderBridge> Worker<B> {
                     Some(Command::AllowOthers(allowed)) => {
                         self.allow_others = allowed;
                         self.apply_own_rule().await;
+                        Flow::Continue
+                    }
+                    Some(Command::Remove(client_id, reply)) => {
+                        let _ = reply.send(self.client().remove(client_id).await);
                         Flow::Continue
                     }
                     Some(Command::Edit(edit, reply)) => {
@@ -1238,6 +1255,7 @@ impl<B: ProviderBridge> Worker<B> {
             participants: self.participants.clone(),
             warnings,
             host_client_id: self.control.as_ref().map(|c| c.host_client_id.clone()),
+            can_remove: self.is_host() && self.client.supports_removal(),
             others_can_control: self.control.as_ref().is_none_or(|c| c.others_can_control),
             repeat: self.mirror.repeat,
             autoplay: self.autoplay,
@@ -1963,6 +1981,7 @@ impl<B: ProviderBridge> Worker<B> {
                     CloseReason::Left => "left",
                     CloseReason::ClientClosed => "closed",
                     CloseReason::SessionEnded => "the session no longer exists",
+                    CloseReason::Removed => "removed",
                 };
                 self.notify(Notice::Ended {
                     reason: reason.to_owned(),

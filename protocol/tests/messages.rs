@@ -268,6 +268,7 @@ fn every_server_message_round_trips() {
             "session.participants",
         ),
         (ServerMessage::Left, "session.left"),
+        (ServerMessage::Removed, "session.removed"),
         (
             ServerMessage::Error {
                 code: ErrorCode::InvalidCredentials,

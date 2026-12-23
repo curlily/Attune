@@ -120,6 +120,9 @@ pub struct RuntimeStatus {
     pub warnings: Vec<UnavailableWarning>,
     /// Who hosts the session; `None` on a server that predates hosts.
     pub host_client_id: Option<String>,
+    /// Whether this user can remove others: they host, on a server that
+    /// knows how.
+    pub can_remove: bool,
     /// Whether people other than the host may change what's playing.
     pub others_can_control: bool,
     /// What happens when the current song ends.

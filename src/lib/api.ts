@@ -174,6 +174,8 @@ export interface RuntimeStatus {
   warnings: UnavailableWarning[];
   /** Who hosts the session; null on servers that predate hosts. */
   hostClientId: string | null;
+  /** Whether you can remove others from the session. */
+  canRemove: boolean;
   /** Whether people other than the host may change what's playing. */
   othersCanControl: boolean;
   /** What happens when the current song ends. */
@@ -225,6 +227,7 @@ export const api = {
   rejoinSession: () => invoke<SessionInfo>("rejoin_session"),
   dismissRejoin: () => invoke<void>("dismiss_rejoin"),
   leaveSession: () => invoke<void>("leave_session"),
+  removeParticipant: (clientId: string) => invoke<void>("remove_participant", { clientId }),
   stepOut: () => invoke<void>("step_out"),
   resync: () => invoke<void>("resync"),
   queueMove: (entryId: string, toIndex: number) => invoke<void>("queue_move", { entryId, toIndex }),

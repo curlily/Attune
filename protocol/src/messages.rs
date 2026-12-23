@@ -21,6 +21,10 @@ pub const MAX_ID_LEN: usize = 64;
 /// handshake (`features`), so neither sends the other a message it can't
 /// read. Older servers and clients leave the field out.
 pub const FEATURE_FOUND_TRACKS: &str = "foundTracks";
+/// `participant.remove`, `session.removed` and the error `removed`. A
+/// removed client without it is told `session.left` instead, and
+/// `invalidCredentials` when it tries to come back.
+pub const FEATURE_REMOVAL: &str = "removal";
 /// Most features a hello may list.
 pub const MAX_FEATURES: usize = 16;
 /// Most songs one `tracks.found` may carry.
@@ -79,6 +83,10 @@ pub enum ClientMessage {
     /// else it's refused.
     #[serde(rename = "session.setControl")]
     SetControl { others_can_control: bool },
+    /// The host takes someone out of the session, for as long as it runs
+    /// (feature `removal`). From anyone else it's refused.
+    #[serde(rename = "participant.remove")]
+    Remove { client_id: String },
     /// Songs of the queue this client's service found, with their ID
     /// there (feature `foundTracks`). Only additions; resending is safe.
     #[serde(rename = "tracks.found")]
@@ -283,6 +291,10 @@ pub enum ServerMessage {
     },
     #[serde(rename = "session.left")]
     Left,
+    /// The host removed this client; the server then closes (feature
+    /// `removal`).
+    #[serde(rename = "session.removed")]
+    Removed,
     /// Answer to `session.check`.
     #[serde(rename = "session.exists")]
     Exists { exists: bool },
@@ -336,4 +348,6 @@ pub enum ErrorCode {
     InvalidState,
     SessionFull,
     ServerBusy,
+    /// The host removed this client from the session (feature `removal`).
+    Removed,
 }

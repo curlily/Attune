@@ -261,6 +261,9 @@ pub fn label_notice(notice: &Notice) -> Option<Flash> {
         Notice::Desynchronized { .. } => Flash::new("alert", "Out of sync", Tone::Danger),
         // Leaving was the user's own doing.
         Notice::Ended { reason } if reason == "left" || reason == "closed" => return None,
+        Notice::Ended { reason } if reason == "removed" => {
+            Flash::new("logout", "You were removed from the session", Tone::Info)
+        }
         Notice::Ended { .. } => Flash::new("logout", "The session has ended", Tone::Info),
         Notice::ServerError { .. } => return None,
     })
@@ -502,6 +505,7 @@ mod tests {
             participants: Vec::new(),
             warnings: Vec::new(),
             host_client_id: None,
+            can_remove: false,
             others_can_control: true,
             repeat: Default::default(),
             autoplay: false,

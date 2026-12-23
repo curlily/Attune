@@ -58,10 +58,10 @@ use uuid::Uuid;
 use crate::{
     Error, Result,
     protocol::{
-        ClientHello, ClientMessage, CreateSession, ErrorCode, FEATURE_FOUND_TRACKS, FoundTrack,
-        JoinSession, OperationRequest, PROTOCOL_VERSION, Participant, ParticipantStatus,
-        RejectCode, ServerMessage, SessionControl, SessionMusicState, SessionOperation,
-        SessionSnapshot, normalize_join_code, state,
+        ClientHello, ClientMessage, CreateSession, ErrorCode, FEATURE_FOUND_TRACKS,
+        FEATURE_REMOVAL, FoundTrack, JoinSession, OperationRequest, PROTOCOL_VERSION, Participant,
+        ParticipantStatus, RejectCode, ServerMessage, SessionControl, SessionMusicState,
+        SessionOperation, SessionSnapshot, normalize_join_code, state,
     },
 };
 
@@ -268,7 +268,7 @@ impl SessionClientConfig {
             client_id: self.client_id.clone(),
             display_name: self.display_name.clone(),
             provider: self.provider.clone(),
-            features: vec![FEATURE_FOUND_TRACKS.to_owned()],
+            features: vec![FEATURE_FOUND_TRACKS.to_owned(), FEATURE_REMOVAL.to_owned()],
         }
     }
 }
@@ -330,6 +330,8 @@ pub enum CloseReason {
     ClientClosed,
     /// The server no longer knows the session (e.g. it restarted).
     SessionEnded,
+    /// The host removed this client; it can't join this session again.
+    Removed,
 }
 
 #[derive(Debug, Clone)]
@@ -425,6 +427,8 @@ pub struct SessionClient {
     events: broadcast::Sender<SessionEvent>,
     credentials: JoinCredentials,
     client_id: String,
+    /// The server lets the host remove people (it said so when we joined).
+    removal: bool,
     request_timeout: Duration,
     clock: watch::Receiver<Option<ClockEstimate>>,
     task: tokio::task::JoinHandle<()>,
@@ -480,14 +484,13 @@ impl SessionClient {
             rejoin_secret: Some(rejoin_secret),
         };
         info!(client_id = %config.client_id, "Created session");
-        let found_tracks = features.iter().any(|f| f == FEATURE_FOUND_TRACKS);
         Ok(Self::start(
             config,
             credentials,
             socket,
             snapshot,
             early,
-            found_tracks,
+            &features,
             Vec::new(),
         ))
     }
@@ -552,14 +555,13 @@ impl SessionClient {
             sequence = snapshot.revision,
             "Joined session"
         );
-        let found_tracks = features.iter().any(|f| f == FEATURE_FOUND_TRACKS);
         Ok(Self::start(
             config,
             credentials,
             socket,
             snapshot,
             early,
-            found_tracks,
+            &features,
             found,
         ))
     }
@@ -570,9 +572,10 @@ impl SessionClient {
         socket: Socket,
         snapshot: SessionSnapshot,
         early: Vec<ServerMessage>,
-        found_tracks: bool,
+        features: &[String],
         found: Vec<FoundTrack>,
     ) -> (Self, SessionStart) {
+        let understands = |feature: &str| features.iter().any(|f| f == feature);
         let (commands_tx, commands_rx) = mpsc::channel(COMMAND_CAPACITY);
         let (events_tx, events_rx) = broadcast::channel(EVENT_CAPACITY);
         let client_id = config.client_id.clone();
@@ -589,7 +592,7 @@ impl SessionClient {
             pending_snapshots: HashMap::new(),
             clock_samples: ClockSamples::default(),
             clock: clock_tx,
-            found_tracks,
+            found_tracks: understands(FEATURE_FOUND_TRACKS),
         };
         let task = tokio::spawn(actor.run(socket, early));
 
@@ -598,6 +601,7 @@ impl SessionClient {
             events: events_tx,
             credentials: credentials.clone(),
             client_id,
+            removal: understands(FEATURE_REMOVAL),
             request_timeout,
             clock: clock_rx,
             task,
@@ -661,6 +665,19 @@ impl SessionClient {
     /// refuses it from anyone else.
     pub async fn set_control(&self, others_can_control: bool) -> Result<()> {
         let message = ClientMessage::SetControl { others_can_control };
+        self.request(|reply| Command::Notify { message, reply })
+            .await
+    }
+
+    /// Whether the server understands [`SessionClient::remove`].
+    pub fn supports_removal(&self) -> bool {
+        self.removal
+    }
+
+    /// As host, take someone out of the session for as long as it runs.
+    /// The server refuses it from anyone else.
+    pub async fn remove(&self, client_id: String) -> Result<()> {
+        let message = ClientMessage::Remove { client_id };
         self.request(|reply| Command::Notify { message, reply })
             .await
     }
@@ -1068,7 +1085,8 @@ impl Actor {
         send(socket, &ClientMessage::Leave, self.config.max_message_bytes).await?;
         let confirmation = async {
             loop {
-                if let ServerMessage::Left = next_message(socket).await? {
+                // Removed at the same moment is as good as left.
+                if let ServerMessage::Left | ServerMessage::Removed = next_message(socket).await? {
                     return Ok(());
                 }
             }
@@ -1173,6 +1191,7 @@ impl Actor {
             }
 
             ServerMessage::Left => return Some(Exit::Stop(CloseReason::Left)),
+            ServerMessage::Removed => return Some(Exit::Stop(CloseReason::Removed)),
 
             ServerMessage::FoundTracks { tracks } => self.emit(SessionEvent::FoundTracks(tracks)),
 
@@ -1299,6 +1318,10 @@ impl Actor {
                     warn!("Session no longer exists on the server");
                     return Err(CloseReason::SessionEnded);
                 }
+                Err(Error::Remote {
+                    code: ErrorCode::Removed,
+                    ..
+                }) => return Err(CloseReason::Removed),
                 Err(error) => warn!(attempt, %error, "Reconnect attempt failed"),
             }
         }

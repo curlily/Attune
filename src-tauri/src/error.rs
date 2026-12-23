@@ -100,6 +100,7 @@ fn plain_core(error: &attune_core::Error) -> String {
             }
             ErrorCode::RateLimited => "Too many tries. Try again in a minute.",
             ErrorCode::SessionFull => "That session is full.",
+            ErrorCode::Removed => "You were removed from that session.",
             ErrorCode::ServerBusy => "The server is busy right now. Try again later.",
             ErrorCode::UnsupportedVersion => {
                 "This version of Attune doesn't fit the server. Check for updates in Settings."

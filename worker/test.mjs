@@ -116,6 +116,27 @@ test("leaving closes the socket and ends the session", async () => {
   await within(client.closed, "close after leaving");
 });
 
+test("removing someone closes their socket and keeps them out", async () => {
+  const { client, created } = await create();
+  const other = await join(created.sessionId, "b");
+  await other.next("session.joined");
+  client.send({ type: "participant.remove", clientId: "b" });
+  // This client didn't list the "removal" feature, so it's told as if it left.
+  await other.next("session.left");
+  await within(other.closed, "close after being removed");
+  await client.next("session.participants", (m) => m.participants.length === 1);
+  const again = await Client.connect();
+  again.send({
+    type: "session.join",
+    ...hello("b"),
+    features: ["removal"],
+    sessionId: created.sessionId,
+  });
+  assert.equal((await again.next("session.error")).code, "removed");
+  await within(again.closed, "close");
+  client.send({ type: "session.leave" });
+});
+
 test("unparsable text and binary don't end the connection", async () => {
   const { client } = await create();
   client.socket.send(new Uint8Array([1, 2, 3]));

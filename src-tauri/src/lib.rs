@@ -47,6 +47,7 @@ pub fn run() {
         commands::session::rejoin_session,
         commands::session::dismiss_rejoin,
         commands::session::leave_session,
+        commands::session::remove_participant,
         commands::session::step_out,
         commands::session::resync,
         commands::session::queue_move,

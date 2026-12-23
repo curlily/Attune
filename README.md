@@ -43,7 +43,8 @@ browser isn't touched. Sign in there once.
 - **Any mix of services.** Attune finds each song on everyone's own service. If yours
   doesn't have one, everyone sees that; if nobody listening can play it, it's skipped.
 - **Shared control.** Anyone can change what's playing, or only the host if they turn
-  off **Allow others to change what's playing**.
+  off **Allow others to change what's playing**. The host can also remove someone, who
+  then can't rejoin that session.
 - **Stepping out.** Stop following for a while and resync later, without leaving.
 - **Autoplay.** When the queue runs out, the host's music app picks what's next for
   everyone, if its autoplay is on.

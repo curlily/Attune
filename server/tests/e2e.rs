@@ -5,8 +5,8 @@ use std::time::Duration;
 use attune_core::{
     Error,
     network::{
-        JoinCredentials, ReconnectPolicy, SessionClient, SessionClientConfig, SessionEvent,
-        SessionStart, SubmitOutcome,
+        CloseReason, JoinCredentials, ReconnectPolicy, SessionClient, SessionClientConfig,
+        SessionEvent, SessionStart, SubmitOutcome,
     },
     protocol::{
         ErrorCode, ParticipantStatus, QueueEntry, ServerMessage, SessionMusicState,
@@ -582,5 +582,69 @@ async fn garbage_after_joining_gets_an_error_but_keeps_the_connection() {
     assert!(matches!(
         next_server_message(&mut socket).await,
         ServerMessage::Snapshot { .. }
+    ));
+}
+
+#[tokio::test]
+async fn a_removed_listener_is_out_for_good() {
+    let server = Server::start(ServerConfig::default()).await;
+    let (a, mut a_start, b, mut b_start) = pair(&server).await;
+    assert!(a.supports_removal());
+
+    a.remove("b".to_owned()).await.expect("remove");
+    let closed = wait_for(&mut b_start.events, |e| {
+        matches!(e, SessionEvent::Closed { .. })
+    })
+    .await;
+    assert!(matches!(
+        closed,
+        SessionEvent::Closed {
+            reason: CloseReason::Removed
+        }
+    ));
+    drop(b);
+    wait_for(&mut a_start.events, participants_where(|p| p.len() == 1)).await;
+
+    // With the code alone, and with the seat's secret.
+    let code = JoinCredentials::from_code(&a_start.credentials.code).expect("code");
+    for credentials in [code.clone(), b_start.credentials.clone()] {
+        let error = SessionClient::join(server.client("b"), credentials)
+            .await
+            .expect_err("blocked");
+        assert!(matches!(
+            error,
+            Error::Remote {
+                code: ErrorCode::Removed,
+                ..
+            }
+        ));
+    }
+    SessionClient::join(server.client("c"), code)
+        .await
+        .expect("others still join");
+}
+
+#[tokio::test]
+async fn someone_removed_while_disconnected_stops_reconnecting() {
+    let server = Server::start(ServerConfig::default()).await;
+    let (a, mut a_start, b, b_start) = pair(&server).await;
+    b.close().await;
+    wait_for(
+        &mut a_start.events,
+        participants_where(|p| p.iter().any(|p| p.client_id == "b" && !p.connected)),
+    )
+    .await;
+
+    a.remove("b".to_owned()).await.expect("remove");
+    wait_for(&mut a_start.events, participants_where(|p| p.len() == 1)).await;
+    let error = SessionClient::join(server.client("b"), b_start.credentials.clone())
+        .await
+        .expect_err("blocked");
+    assert!(matches!(
+        error,
+        Error::Remote {
+            code: ErrorCode::Removed,
+            ..
+        }
     ));
 }

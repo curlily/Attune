@@ -1560,3 +1560,82 @@ fn invalid_found_tracks_are_refused() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// Removing someone
+// ---------------------------------------------------------------------------
+
+fn remove(client: &str) -> ClientMessage {
+    ClientMessage::Remove {
+        client_id: client.to_owned(),
+    }
+}
+
+fn join_understanding_removal(client: &str) -> attune_protocol::JoinSession {
+    let mut request = join_request(client, None);
+    request.hello.features = vec![attune_protocol::FEATURE_REMOVAL.to_owned()];
+    request
+}
+
+#[test]
+fn someone_the_host_removes_is_told_and_cant_come_back() {
+    let mut session = locked_with_b();
+    session
+        .join(join_understanding_removal("c"), secret("c"), T0)
+        .expect("join c");
+
+    let out = session.handle("a", remove("c"), T0);
+    assert_eq!(to_client(&out, "c"), &ServerMessage::Removed);
+    assert!(!session.is_member("c"));
+    assert!(session.is_member("b"));
+
+    // Not by code, and not with the old seat's secret.
+    let error = session
+        .join(join_understanding_removal("c"), secret("c"), T0)
+        .expect_err("blocked");
+    assert_eq!(error.code, ErrorCode::Removed);
+    let mut rejoin = join_understanding_removal("c");
+    rejoin.rejoin_secret = Some(secret("c"));
+    let error = session.join(rejoin, secret("c"), T0).expect_err("blocked");
+    assert_eq!(error.code, ErrorCode::Removed);
+
+    // Nor once someone else hosts. Others still can.
+    session.handle("a", ClientMessage::Leave, T0);
+    assert!(
+        session
+            .join(join_understanding_removal("c"), secret("c"), T0)
+            .is_err()
+    );
+    join(&mut session, "d");
+}
+
+#[test]
+fn an_older_client_is_removed_in_words_it_knows() {
+    let mut session = locked_with_b();
+    let out = session.handle("a", remove("b"), T0);
+    assert_eq!(to_client(&out, "b"), &ServerMessage::Left);
+    let error = session
+        .join(join_request("b", None), secret("b"), T0)
+        .expect_err("blocked");
+    assert_eq!(error.code, ErrorCode::InvalidCredentials);
+}
+
+#[test]
+fn only_the_host_removes_and_only_others() {
+    let mut session = locked_with_b();
+    join(&mut session, "c");
+    for (from, target) in [("b", "c"), ("b", "a"), ("a", "a")] {
+        let out = session.handle(from, remove(target), T0);
+        assert!(matches!(
+            only_to(&out, from),
+            ServerMessage::Error {
+                code: ErrorCode::InvalidMessage,
+                ..
+            }
+        ));
+        assert!(session.is_member(target));
+    }
+    // Someone who isn't there (any more) is no error, and isn't blocked.
+    assert!(session.handle("a", remove("d"), T0).is_empty());
+    join(&mut session, "d");
+}

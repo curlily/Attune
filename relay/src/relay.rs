@@ -380,10 +380,8 @@ impl<C: Connection> Relay<C> {
         };
         session.bytes = session.coordinator.approx_bytes();
         session.route(outbound, now_ms);
+        session.forget_former_members();
         if !session.coordinator.is_member(client_id) {
-            // Left: the `session.left` reply is already sent.
-            session.connections.remove(client_id);
-            session.limiters.remove(client_id);
             info!(session = %session.log_id, %client_id, "Participant left");
             self.end_if_empty(&seat.code);
             return false;
@@ -464,6 +462,16 @@ impl<C: Connection> Session<C> {
         if let Some(connected) = self.connections.get(client_id) {
             send(&connected.connection, message);
         }
+    }
+
+    /// Let go of everyone who left or was removed. They have been told
+    /// already; dropping their connection closes it.
+    fn forget_former_members(&mut self) {
+        let coordinator = &self.coordinator;
+        self.connections.retain(|id, _| coordinator.is_member(id));
+        self.disconnected_since
+            .retain(|id, _| coordinator.is_member(id));
+        self.limiters.retain(|id, _| coordinator.is_member(id));
     }
 
     /// Let go of a participant's connection and start their grace period.

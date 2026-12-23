@@ -35,11 +35,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use crate::{
     PROTOCOL_VERSION, memory,
     messages::{
-        ClientHello, ClientMessage, CreateSession, ErrorCode, FEATURE_FOUND_TRACKS, FoundTrack,
-        JoinSession, MAX_DISPLAY_NAME_CHARS, MAX_FEATURES, MAX_FOUND_PROVIDER_LEN,
-        MAX_FOUND_TRACK_ID_LEN, MAX_FOUND_TRACKS_PER_MESSAGE, MAX_ID_LEN, MAX_PROVIDER_LABEL_CHARS,
-        OperationRequest, Participant, ParticipantStatus, RejectCode, ServerMessage,
-        SessionControl,
+        ClientHello, ClientMessage, CreateSession, ErrorCode, FEATURE_FOUND_TRACKS,
+        FEATURE_REMOVAL, FoundTrack, JoinSession, MAX_DISPLAY_NAME_CHARS, MAX_FEATURES,
+        MAX_FOUND_PROVIDER_LEN, MAX_FOUND_TRACK_ID_LEN, MAX_FOUND_TRACKS_PER_MESSAGE, MAX_ID_LEN,
+        MAX_PROVIDER_LABEL_CHARS, OperationRequest, Participant, ParticipantStatus, RejectCode,
+        ServerMessage, SessionControl,
     },
     model::{QueueEntry, RepeatMode, SessionMusicState, SessionOperation, SessionSnapshot},
     state,
@@ -146,7 +146,7 @@ pub fn validate_hello(hello: &ClientHello) -> Result<ClientHello, HandshakeError
     let mut features: Vec<String> = hello
         .features
         .iter()
-        .filter(|feature| feature.as_str() == FEATURE_FOUND_TRACKS)
+        .filter(|feature| [FEATURE_FOUND_TRACKS, FEATURE_REMOVAL].contains(&feature.as_str()))
         .cloned()
         .collect();
     features.dedup();
@@ -157,6 +157,10 @@ pub fn validate_hello(hello: &ClientHello) -> Result<ClientHello, HandshakeError
         provider,
         features,
     })
+}
+
+fn lists(hello: &ClientHello, feature: &str) -> bool {
+    hello.features.iter().any(|f| f == feature)
 }
 
 /// Compare secrets without an early exit on the first differing byte.
@@ -192,6 +196,10 @@ pub struct SessionCoordinator {
     participants: Vec<Participant>,
     /// Clients that understand `tracks.found`.
     found_clients: HashSet<String>,
+    /// Clients that understand being removed.
+    removal_clients: HashSet<String>,
+    /// Client IDs the host removed: they can't join again, whoever hosts.
+    removed: HashSet<String>,
     /// Each queue entry's song as listeners' services found it.
     found: HashMap<String, FoundIds>,
 }
@@ -259,6 +267,8 @@ impl SessionCoordinator {
             updated_at_ms: now_ms,
             participants: Vec::new(),
             found_clients: HashSet::new(),
+            removal_clients: HashSet::new(),
+            removed: HashSet::new(),
             found: HashMap::new(),
         };
         coordinator.note_features(&hello);
@@ -303,6 +313,13 @@ impl SessionCoordinator {
         }
 
         let client_id = hello.client_id.clone();
+        if self.removed.contains(&client_id) {
+            return Err(if lists(&hello, FEATURE_REMOVAL) {
+                HandshakeError::new(ErrorCode::Removed, "removed from this session by the host")
+            } else {
+                invalid()
+            });
+        }
         if self.is_member(&client_id) {
             let expected = self.rejoin_secrets.get(&client_id).map(String::as_bytes);
             let given = request.rejoin_secret.as_deref().map(str::as_bytes);
@@ -427,6 +444,9 @@ impl SessionCoordinator {
                     return Vec::new();
                 }
                 vec![self.participants_update()]
+            }
+            ClientMessage::Remove { client_id: target } => {
+                self.remove_by_host(client_id, &target, now_ms)
             }
             ClientMessage::TimePing { client_time_ms } => vec![Outbound::to_client(
                 client_id,
@@ -732,21 +752,53 @@ impl SessionCoordinator {
         }
     }
 
-    fn note_features(&mut self, hello: &ClientHello) {
-        if hello.features.iter().any(|f| f == FEATURE_FOUND_TRACKS) {
-            self.found_clients.insert(hello.client_id.clone());
+    /// Take `target` out for good, as asked by `client_id`. Someone who is
+    /// already gone is no error: they may have left at the same moment.
+    fn remove_by_host(&mut self, client_id: &str, target: &str, now_ms: u64) -> Vec<Outbound> {
+        if client_id != self.host || target == client_id {
+            return vec![error_to(
+                client_id,
+                ErrorCode::InvalidMessage,
+                "only the host can remove someone, and not themselves",
+            )];
+        }
+        if !self.is_member(target) {
+            return Vec::new();
+        }
+        let message = if self.removal_clients.contains(target) {
+            ServerMessage::Removed
         } else {
-            self.found_clients.remove(&hello.client_id);
+            ServerMessage::Left
+        };
+        self.removed.insert(target.to_owned());
+        let mut outbound = vec![Outbound::to_client(target, message)];
+        outbound.extend(self.remove(target, now_ms));
+        outbound
+    }
+
+    fn note_features(&mut self, hello: &ClientHello) {
+        for (feature, clients) in [
+            (FEATURE_FOUND_TRACKS, &mut self.found_clients),
+            (FEATURE_REMOVAL, &mut self.removal_clients),
+        ] {
+            if lists(hello, feature) {
+                clients.insert(hello.client_id.clone());
+            } else {
+                clients.remove(&hello.client_id);
+            }
         }
     }
 
     /// The features to list back to `client_id` in its handshake reply.
     fn features_of(&self, client_id: &str) -> Vec<String> {
-        if self.found_clients.contains(client_id) {
-            vec![FEATURE_FOUND_TRACKS.to_owned()]
-        } else {
-            Vec::new()
-        }
+        [
+            (FEATURE_FOUND_TRACKS, &self.found_clients),
+            (FEATURE_REMOVAL, &self.removal_clients),
+        ]
+        .into_iter()
+        .filter(|(_, clients)| clients.contains(client_id))
+        .map(|(feature, _)| feature.to_owned())
+        .collect()
     }
 
     fn all_found(&self) -> Vec<FoundTrack> {
@@ -894,6 +946,11 @@ impl SessionCoordinator {
             })
             .sum();
         let secrets: usize = self.rejoin_secrets.values().map(String::capacity).sum();
+        let removed: usize = self
+            .removed
+            .iter()
+            .map(|id| id.capacity() + size_of::<String>())
+            .sum();
         let found: usize = self
             .found
             .iter()
@@ -903,6 +960,7 @@ impl SessionCoordinator {
             + memory::queue(&self.state.queue)
             + participants
             + secrets
+            + removed
             + self.found.capacity() * size_of::<(String, FoundIds)>()
             + found
     }

@@ -2062,3 +2062,28 @@ async fn a_song_only_others_can_play_is_waited_out_while_it_lasts() {
     assert_eq!(s.server.sequence(&session_id), sequence);
     assert_eq!(s.a_provider.current().as_deref(), Some("s2"));
 }
+
+#[tokio::test]
+async fn the_host_removes_a_listener() {
+    let s = hosted_session(music(&["s1", "s2"]), false).await;
+    eventually("A may remove others", || s.a.status().can_remove).await;
+    assert!(!s.b.status().can_remove);
+    let mut notices = s.b.notices();
+
+    s.a.remove_participant("b".to_owned())
+        .await
+        .expect("remove");
+    eventually("B's session ended", || {
+        s.b.status().sync == SyncState::Ended
+    })
+    .await;
+    let ended = async {
+        loop {
+            if let Notice::Ended { reason } = notices.recv().await.expect("a notice") {
+                return reason;
+            }
+        }
+    };
+    assert_eq!(timeout(WAIT, ended).await.expect("in time"), "removed");
+    eventually("A is alone", || s.a.status().participants.len() == 1).await;
+}

@@ -477,7 +477,14 @@ class App {
         this.toast("The server had a problem", "error");
         break;
       case "ended":
-        this.toast(notice.reason === "left" ? "You left the session" : "The session has ended", "info");
+        this.toast(
+          notice.reason === "left"
+            ? "You left the session"
+            : notice.reason === "removed"
+              ? "You were removed from the session"
+              : "The session has ended",
+          "info",
+        );
         break;
     }
   }
