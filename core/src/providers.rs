@@ -173,7 +173,7 @@ struct ChromiumBrowser {
 
 /// In order of preference when the default browser isn't one of them. Edge
 /// first: Windows ships it.
-const BROWSERS: [ChromiumBrowser; 4] = [
+const BROWSERS: [ChromiumBrowser; 5] = [
     ChromiumBrowser {
         name: "Edge",
         install_path: ["Microsoft", "Edge", "Application", "msedge.exe"],
@@ -199,6 +199,14 @@ const BROWSERS: [ChromiumBrowser; 4] = [
         install_path: ["imput", "Helium", "Application", "chrome.exe"],
         prog_id: "Helium.",
         profile_suffix: "-Helium",
+    },
+    // Brave Origin is Brave's separate minimalist build, installed beside
+    // Brave (or alone) under Brave-Origin instead of Brave-Browser.
+    ChromiumBrowser {
+        name: "Brave Origin",
+        install_path: ["BraveSoftware", "Brave-Origin", "Application", "brave.exe"],
+        prog_id: "BraveOriginHTML",
+        profile_suffix: "-BraveOrigin",
     },
 ];
 
@@ -305,7 +313,7 @@ mod tests {
             None,
         ] {
             let names: Vec<_> = preferred_order(prog_id).iter().map(|b| b.name).collect();
-            assert_eq!(names, ["Edge", "Chrome", "Brave", "Helium"]);
+            assert_eq!(names, ["Edge", "Chrome", "Brave", "Helium", "Brave Origin"]);
         }
     }
 
