@@ -140,6 +140,39 @@ pub fn soundcloud() -> Result<ProviderConfig> {
     })
 }
 
+/// Cider is a native .NET client Attune talks to over its local HTTP API
+/// (see `crate::cider`), not over CDP. This entry only carries its name
+/// and ID for the shared provider helpers.
+pub fn cider() -> ProviderConfig {
+    ProviderConfig {
+        id: ProviderId::Cider,
+        display_name: "Cider".to_owned(),
+        executable_path: PathBuf::from("Cider.exe"),
+        page_url: String::new(),
+        debugging_port: 0,
+        bridge_script: String::new(),
+        before_reload: None,
+        awake_in_background: false,
+        browser: None,
+    }
+}
+
+/// Limusic is a native YouTube Music client Attune talks to through its
+/// device link (see `crate::limusic`), not over CDP.
+pub fn limusic() -> ProviderConfig {
+    ProviderConfig {
+        id: ProviderId::Limusic,
+        display_name: "Limusic".to_owned(),
+        executable_path: PathBuf::from("limusic-app.exe"),
+        page_url: String::new(),
+        debugging_port: 0,
+        bridge_script: String::new(),
+        before_reload: None,
+        awake_in_background: false,
+        browser: None,
+    }
+}
+
 /// A browser Attune can use: Chromium-based, for the debug port and `--app`.
 struct ChromiumBrowser {
     name: &'static str,
@@ -156,7 +189,7 @@ struct ChromiumBrowser {
 
 /// In order of preference when the default browser isn't one of them. Edge
 /// first: Windows ships it.
-const BROWSERS: [ChromiumBrowser; 3] = [
+const BROWSERS: [ChromiumBrowser; 5] = [
     ChromiumBrowser {
         name: "Edge",
         install_path: ["Microsoft", "Edge", "Application", "msedge.exe"],
@@ -174,6 +207,22 @@ const BROWSERS: [ChromiumBrowser; 3] = [
         install_path: ["BraveSoftware", "Brave-Browser", "Application", "brave.exe"],
         prog_id: "BraveHTML",
         profile_suffix: "-Brave",
+    },
+    // Helium installs per-user under AppData\Local\imput and registers a
+    // per-install ProgId ("Helium.<suffix>"), so only the prefix matches.
+    ChromiumBrowser {
+        name: "Helium",
+        install_path: ["imput", "Helium", "Application", "chrome.exe"],
+        prog_id: "Helium.",
+        profile_suffix: "-Helium",
+    },
+    // Brave Origin is Brave's separate minimalist build, installed beside
+    // Brave (or alone) under Brave-Origin instead of Brave-Browser.
+    ChromiumBrowser {
+        name: "Brave Origin",
+        install_path: ["BraveSoftware", "Brave-Origin", "Application", "brave.exe"],
+        prog_id: "BraveOriginHTML",
+        profile_suffix: "-BraveOrigin",
     },
 ];
 
@@ -268,6 +317,7 @@ mod tests {
     fn the_default_browser_comes_first_if_usable() {
         assert_eq!(first(Some("ChromeHTML")), "Chrome");
         assert_eq!(first(Some("BraveHTML.K7PQ")), "Brave");
+        assert_eq!(first(Some("Helium.H22JQXOQWQLOQDQ3SUYKOAWTOQ")), "Helium");
         assert_eq!(first(Some("MSEdgeHTM")), "Edge");
     }
 
@@ -279,7 +329,7 @@ mod tests {
             None,
         ] {
             let names: Vec<_> = preferred_order(prog_id).iter().map(|b| b.name).collect();
-            assert_eq!(names, ["Edge", "Chrome", "Brave"]);
+            assert_eq!(names, ["Edge", "Chrome", "Brave", "Helium", "Brave Origin"]);
         }
     }
 

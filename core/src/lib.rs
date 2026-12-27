@@ -1,8 +1,12 @@
 mod error;
 
 pub mod bridge_controller;
+pub mod cider;
 pub mod cleanup;
+pub mod controller;
 pub mod detect;
+pub mod limusic;
+pub mod matcher;
 pub mod network;
 pub mod ports;
 pub mod providers;

@@ -9,10 +9,13 @@ use std::{
     time::Duration,
 };
 
-use crate::{error::AppError, state::AppState};
+use crate::{error::AppError, settings::LimusicLink, state::AppState};
 use attune_core::{
     bridge_controller::{BridgeController, BridgeEvent},
+    cider::{self, CiderBridge},
+    controller::MusicController,
     detect::{detect_providers, provider_config, ProviderAvailability},
+    limusic::{self, LimusicBridge},
     protocol::SessionMusicState,
     structs::{PlayState, ProviderId},
 };
@@ -24,7 +27,7 @@ use tracing::{info, warn};
 /// The connected provider, without holding the lock across provider calls.
 pub(crate) async fn connected_controller(
     state: &AppState,
-) -> Result<Arc<BridgeController>, AppError> {
+) -> Result<Arc<MusicController>, AppError> {
     let controller = state
         .controller
         .lock()
@@ -45,13 +48,23 @@ pub(crate) async fn connect(
     app: &AppHandle,
     state: &AppState,
     id: ProviderId,
+    code: Option<String>,
 ) -> Result<(), AppError> {
     let mut controller_slot = state.controller.lock().await;
     if controller_slot.is_some() {
         return Err(attune_core::Error::AlreadyConnected.into());
     }
     let _connecting = state.mark_connecting(id);
-    let controller = Arc::new(BridgeController::initialise(provider_config(id)?).await?);
+    let controller = if id == ProviderId::Cider {
+        connect_cider(state).await?
+    } else if id == ProviderId::Limusic {
+        connect_limusic(state, code).await?
+    } else {
+        MusicController::Cdp(Box::new(
+            BridgeController::initialise(provider_config(id)?).await?,
+        ))
+    };
+    let controller = Arc::new(controller);
     watch_for_loss(app.clone(), &controller);
     crate::discord::follow_music_app(app.clone(), &controller);
     *controller_slot = Some(controller);
@@ -67,11 +80,98 @@ pub(crate) async fn connect(
     Ok(())
 }
 
+/// Connect Cider through its local HTTP API. Uses the saved token when
+/// Cider still accepts it; otherwise asks Cider for a new one (Cider shows
+/// a consent dialog) and remembers it.
+async fn connect_cider(state: &AppState) -> Result<MusicController, AppError> {
+    let base = cider::base_url();
+    if cider::probe(&base).await.is_none() {
+        return Err(attune_core::Error::CiderUnavailable {
+            url: base,
+            message: "Cider isn't answering on its local API".to_owned(),
+        }
+        .into());
+    }
+    if let Some(token) = state.store.load_cider_token() {
+        match CiderBridge::initialise(base.clone(), token).await {
+            Ok(bridge) => return Ok(MusicController::Cider(bridge)),
+            Err(error) if cider::is_auth_error(&error) => {
+                state.store.clear_cider_token();
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let credentials = cider::request_credentials(&base).await?;
+    if let Err(error) = state
+        .store
+        .save_cider_token(&credentials.token, &credentials.scopes)
+    {
+        warn!(%error, "Could not save the Cider token");
+    }
+    let bridge = CiderBridge::initialise(base, credentials.token).await?;
+    Ok(MusicController::Cider(bridge))
+}
+
+/// Connect Limusic through its device link. A non-empty `code` is the
+/// 6-character pairing code Limusic shows under Devices; without one the
+/// saved pairing is used.
+async fn connect_limusic(
+    state: &AppState,
+    code: Option<String>,
+) -> Result<MusicController, AppError> {
+    let code = code.unwrap_or_default().trim().to_owned();
+    let saved = state.store.load_limusic_link();
+    let (server, secret, device_id, just_paired) = if !code.is_empty() {
+        let server = saved
+            .as_ref()
+            .map(|link| link.server.clone())
+            .filter(|server| !server.is_empty())
+            .unwrap_or_else(limusic::server_url);
+        let secret = limusic::pair_device(&server, &code).await?;
+        let device_id = saved
+            .as_ref()
+            .map(|link| link.device_id.clone())
+            .unwrap_or_else(attune_core::network::new_client_id);
+        let link = LimusicLink {
+            secret: secret.clone(),
+            server: server.clone(),
+            device_id: device_id.clone(),
+        };
+        if let Err(error) = state.store.save_limusic_link(&link) {
+            warn!(%error, "Could not save the Limusic pairing");
+        }
+        (server, secret, device_id, true)
+    } else if let Some(link) = saved {
+        let server = if link.server.is_empty() {
+            limusic::server_url()
+        } else {
+            link.server
+        };
+        (server, link.secret, link.device_id, false)
+    } else {
+        return Err(attune_core::Error::LimusicPairing {
+            code: "pair_code_missing".to_owned(),
+            message: "Enter the pairing code Limusic shows under Devices.".to_owned(),
+        }
+        .into());
+    };
+    match LimusicBridge::initialise(server, secret, device_id).await {
+        Ok(bridge) => Ok(MusicController::Limusic(Box::new(bridge))),
+        Err(error) => {
+            if matches!(error, attune_core::Error::LimusicPairing { .. }) {
+                state.store.clear_limusic_link();
+            }
+            let _ = just_paired;
+            Err(error.into())
+        }
+    }
+}
+
 /// When the music app goes away (closed, or reopened without the debug
 /// port), let go of it: close the session, keeping the seat to rejoin after
 /// reconnecting, and send the user back to the connect screen. Holds only a
 /// weak reference, so a deliberate disconnect isn't kept waiting.
-fn watch_for_loss(app: AppHandle, controller: &Arc<BridgeController>) {
+fn watch_for_loss(app: AppHandle, controller: &Arc<MusicController>) {
     let mut events = controller.subscribe();
     let watched = Arc::downgrade(controller);
     tauri::async_runtime::spawn(async move {
@@ -86,7 +186,7 @@ fn watch_for_loss(app: AppHandle, controller: &Arc<BridgeController>) {
     });
 }
 
-async fn provider_lost(app: &AppHandle, watched: &Weak<BridgeController>) {
+async fn provider_lost(app: &AppHandle, watched: &Weak<MusicController>) {
     let state = app.state::<AppState>();
     let controller = {
         let mut slot = state.controller.lock().await;
@@ -98,9 +198,7 @@ async fn provider_lost(app: &AppHandle, watched: &Weak<BridgeController>) {
     let Some(controller) = controller else {
         return;
     };
-    let name = provider_config(controller.provider_id())
-        .map(|config| config.display_name)
-        .unwrap_or_else(|_| "Your music app".to_owned());
+    let name = controller.provider_id().display_name().to_owned();
     warn!(provider = %name, "Lost the music app");
 
     // Bounded: a create or join still talking to the dead app holds the
@@ -134,6 +232,9 @@ pub(crate) async fn auto_connect(app: &AppHandle, state: &AppState, at_login: bo
     let Some(id) = last else {
         return;
     };
+    if id == ProviderId::Limusic && state.store.load_limusic_link().is_none() {
+        return;
+    }
     let ready = match detect_providers().await {
         Ok(found) => found
             .iter()
@@ -149,7 +250,7 @@ pub(crate) async fn auto_connect(app: &AppHandle, state: &AppState, at_login: bo
     if !ready {
         info!(?id, "Starting the last music app with Attune");
     }
-    match connect(app, state, id).await {
+    match connect(app, state, id, None).await {
         Ok(()) => info!(?id, "Reconnected to the last music app"),
         Err(error) => warn!(%error, "Reconnecting to the last music app failed"),
     }
@@ -181,8 +282,15 @@ pub async fn get_providers(state: State<'_, AppState>) -> Result<ProviderOvervie
             .as_ref()
             .map(|controller| controller.provider_id()),
     };
+    let mut providers = detect_providers().await?;
+    let limusic_paired = state.store.load_limusic_link().is_some();
+    for provider in &mut providers {
+        if provider.id == ProviderId::Limusic {
+            provider.paired = limusic_paired;
+        }
+    }
     Ok(ProviderOverview {
-        providers: detect_providers().await?,
+        providers,
         connected,
         connecting: state.connecting(),
     })
@@ -196,8 +304,9 @@ pub async fn connect_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     id: ProviderId,
+    code: Option<String>,
 ) -> Result<(), AppError> {
-    connect(&app, &state, id).await
+    connect(&app, &state, id, code).await
 }
 
 #[tauri::command]

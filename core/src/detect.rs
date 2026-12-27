@@ -34,6 +34,8 @@ pub struct ProviderAvailability {
     pub in_browser: bool,
     /// The browser that window opens in ("Edge").
     pub browser: Option<String>,
+    /// A one-time pairing has been done (Limusic device link).
+    pub paired: bool,
 }
 
 /// Check every known provider.
@@ -47,7 +49,45 @@ pub async fn detect_providers() -> Result<Vec<ProviderAvailability>> {
         providers::soundcloud()?,
     ];
     // All at once: each may wait on a debug port.
-    Ok(futures_util::future::join_all(configs.iter().map(|config| detect(&system, config))).await)
+    let mut found =
+        futures_util::future::join_all(configs.iter().map(|config| detect(&system, config))).await;
+    found.push(detect_cider().await);
+    found.push(detect_limusic());
+    Ok(found)
+}
+
+/// Limusic is a native app with no debug port; Attune pairs with it over its
+/// device link.
+fn detect_limusic() -> ProviderAvailability {
+    let running = crate::limusic::looks_running();
+    ProviderAvailability {
+        id: ProviderId::Limusic,
+        display_name: "Limusic".to_owned(),
+        installed: running || crate::limusic::looks_installed(),
+        running,
+        ready: running,
+        unsupported: None,
+        in_browser: false,
+        browser: None,
+        paired: false,
+    }
+}
+
+/// Cider is reachable through its local HTTP API rather than a debug port.
+async fn detect_cider() -> ProviderAvailability {
+    let base = crate::cider::base_url();
+    let online = crate::cider::probe(&base).await.is_some();
+    ProviderAvailability {
+        id: ProviderId::Cider,
+        display_name: "Cider".to_owned(),
+        installed: online || crate::cider::looks_installed(),
+        running: online,
+        ready: online,
+        unsupported: None,
+        in_browser: false,
+        browser: None,
+        paired: false,
+    }
 }
 
 async fn detect(system: &System, config: &ProviderConfig) -> ProviderAvailability {
@@ -68,6 +108,7 @@ async fn detect(system: &System, config: &ProviderConfig) -> ProviderAvailabilit
             unsupported: None,
             in_browser: true,
             browser: Some(browser.browser_name.clone()),
+            paired: false,
         };
     }
 
@@ -107,6 +148,7 @@ async fn detect(system: &System, config: &ProviderConfig) -> ProviderAvailabilit
         unsupported,
         in_browser: false,
         browser: None,
+        paired: false,
     }
 }
 
@@ -134,6 +176,8 @@ pub fn provider_config(id: ProviderId) -> Result<ProviderConfig> {
         ProviderId::YoutubeMusic => providers::youtube_music(),
         ProviderId::AppleMusic => providers::apple_music(),
         ProviderId::SoundCloud => providers::soundcloud(),
+        ProviderId::Cider => Ok(providers::cider()),
+        ProviderId::Limusic => Ok(providers::limusic()),
     }
 }
 

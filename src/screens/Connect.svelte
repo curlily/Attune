@@ -11,6 +11,8 @@
   const POLL_MS = 3000;
 
   let connecting = $state<ProviderId | null>(null);
+  // Limusic's pairing code, shown in its Devices screen.
+  let limusicCode = $state("");
   // This screen's own connect, or Attune's reconnecting to the last app.
   let busy = $derived(connecting ?? app.autoConnecting);
   let error = $state<{ id: ProviderId; text: string } | null>(null);
@@ -28,15 +30,42 @@
   const DOWNLOAD: Partial<Record<ProviderId, string>> = {
     Tidal: "https://tidal.com/download",
     Spotify: "https://www.spotify.com/download/windows/",
+    Cider: "https://cider.sh/downloads",
+    Limusic: "https://github.com/SimoHypers/limusic/releases/latest",
   };
 
   function describe(provider: ProviderAvailability): { state: string; note?: string; action?: string } {
     if (provider.id === app.connected) return { state: "Connected", action: "Keep" };
+    if (provider.id === "Limusic") {
+      if (provider.ready) {
+        if (provider.paired)
+          return { state: "Ready", note: "Limusic is linked. Connect to follow along.", action: "Connect" };
+        return {
+          state: "Not paired",
+          note: "In Limusic open Devices and show a pairing code, then enter it here.",
+          action: "Pair",
+        };
+      }
+      if (provider.installed)
+        return { state: "Open Limusic", note: "Open Limusic and sign in; Attune connects once it's running." };
+      return { state: "Not installed" };
+    }
+    if (provider.id === "Cider") {
+      if (provider.ready)
+        return {
+          state: "Ready",
+          note: "Cider will ask you to allow the connection. Allow playback, queue and library access.",
+          action: "Connect",
+        };
+      if (provider.installed)
+        return { state: "Open Cider", note: "Open Cider and sign in; Attune connects once it's running." };
+      return { state: "Not installed" };
+    }
     if (provider.unsupported) return { state: "Not supported", note: provider.unsupported };
     if (provider.ready) return { state: "Ready", action: "Connect" };
     if (provider.inBrowser) {
       if (!provider.installed)
-        return { state: "No browser", note: "Needs Microsoft Edge, Google Chrome or Brave." };
+        return { state: "No browser", note: "Needs Microsoft Edge, Google Chrome, Brave, Brave Origin or Helium." };
       return { state: `Opens in ${provider.browser}`, action: "Open" };
     }
     if (provider.running)
@@ -65,7 +94,8 @@
         await api.disconnectProvider();
         app.connected = null;
       }
-      await api.connectProvider(id);
+      await api.connectProvider(id, id === "Limusic" ? limusicCode.trim() : undefined);
+      limusicCode = "";
       app.connected = id;
       app.choosingProvider = false;
     } catch (failure) {
@@ -160,6 +190,16 @@
           >
         {/if}
       </div>
+      {#if provider.id === "Limusic" && provider.ready && !provider.paired && !connected}
+        <input
+          class="code-input"
+          placeholder="Pairing code from Limusic"
+          maxlength="6"
+          autocomplete="off"
+          spellcheck="false"
+          bind:value={limusicCode}
+        />
+      {/if}
       {#if info.note}
         <p class="note" transition:fold>{info.note}</p>
       {/if}
@@ -275,6 +315,27 @@
     margin: 0;
     color: var(--text-2);
     font-size: 12px;
+  }
+  .code-input {
+    width: 100%;
+    height: 34px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface-2);
+    color: var(--text);
+    font: inherit;
+    letter-spacing: 2px;
+    text-transform: uppercase;
+  }
+  .code-input::placeholder {
+    color: var(--text-2);
+    letter-spacing: normal;
+    text-transform: none;
+  }
+  .code-input:focus {
+    outline: none;
+    border-color: var(--accent, var(--success));
   }
   .card .error-text {
     margin: 0;

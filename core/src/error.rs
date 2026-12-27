@@ -89,6 +89,24 @@ pub enum Error {
         message: String,
     },
 
+    // --- Cider (local HTTP API) -----------------------------------------
+    #[error("Cider isn't reachable at {url}: {message}")]
+    CiderUnavailable { url: String, message: String },
+
+    #[error("Cider request {path} failed ({code}): {message}")]
+    CiderApi {
+        path: String,
+        code: String,
+        message: String,
+    },
+
+    // --- Limusic (device link) ------------------------------------------
+    #[error("Limusic isn't reachable: {message}")]
+    LimusicUnavailable { message: String },
+
+    #[error("Limusic pairing failed ({code}): {message}")]
+    LimusicPairing { code: String, message: String },
+
     #[error("provider bridge call {method} failed: {message}")]
     BridgeCallFailed {
         method: &'static str,

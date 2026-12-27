@@ -3,9 +3,7 @@ use std::{
     sync::{Arc, Mutex as SyncMutex, MutexGuard},
 };
 
-use attune_core::{
-    bridge_controller::BridgeController, session::SessionRuntime, structs::ProviderId,
-};
+use attune_core::{controller::MusicController, session::SessionRuntime, structs::ProviderId};
 use tokio::sync::Mutex;
 
 use crate::settings::{Settings, Store};
@@ -16,7 +14,7 @@ use crate::settings::{Settings, Store};
 pub struct AppState {
     /// `None` until the user connects a provider. Shared with the session
     /// runtime, hence the `Arc`.
-    pub controller: Mutex<Option<Arc<BridgeController>>>,
+    pub controller: Mutex<Option<Arc<MusicController>>>,
     /// At most one session at a time.
     pub session: Mutex<Option<SessionRuntime>>,
     pub store: Store,
