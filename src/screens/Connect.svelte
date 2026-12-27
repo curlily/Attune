@@ -48,7 +48,7 @@
     if (provider.ready) return { state: "Ready", action: "Connect" };
     if (provider.inBrowser) {
       if (!provider.installed)
-        return { state: "No browser", note: "Needs Microsoft Edge, Google Chrome or Brave." };
+        return { state: "No browser", note: "Needs Microsoft Edge, Google Chrome, Brave or Helium." };
       return { state: `Opens in ${provider.browser}`, action: "Open" };
     }
     if (provider.running)

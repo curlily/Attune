@@ -173,7 +173,7 @@ struct ChromiumBrowser {
 
 /// In order of preference when the default browser isn't one of them. Edge
 /// first: Windows ships it.
-const BROWSERS: [ChromiumBrowser; 3] = [
+const BROWSERS: [ChromiumBrowser; 4] = [
     ChromiumBrowser {
         name: "Edge",
         install_path: ["Microsoft", "Edge", "Application", "msedge.exe"],
@@ -191,6 +191,14 @@ const BROWSERS: [ChromiumBrowser; 3] = [
         install_path: ["BraveSoftware", "Brave-Browser", "Application", "brave.exe"],
         prog_id: "BraveHTML",
         profile_suffix: "-Brave",
+    },
+    // Helium installs per-user under AppData\Local\imput and registers a
+    // per-install ProgId ("Helium.<suffix>"), so only the prefix matches.
+    ChromiumBrowser {
+        name: "Helium",
+        install_path: ["imput", "Helium", "Application", "chrome.exe"],
+        prog_id: "Helium.",
+        profile_suffix: "-Helium",
     },
 ];
 
@@ -285,6 +293,7 @@ mod tests {
     fn the_default_browser_comes_first_if_usable() {
         assert_eq!(first(Some("ChromeHTML")), "Chrome");
         assert_eq!(first(Some("BraveHTML.K7PQ")), "Brave");
+        assert_eq!(first(Some("Helium.H22JQXOQWQLOQDQ3SUYKOAWTOQ")), "Helium");
         assert_eq!(first(Some("MSEdgeHTM")), "Edge");
     }
 
@@ -296,7 +305,7 @@ mod tests {
             None,
         ] {
             let names: Vec<_> = preferred_order(prog_id).iter().map(|b| b.name).collect();
-            assert_eq!(names, ["Edge", "Chrome", "Brave"]);
+            assert_eq!(names, ["Edge", "Chrome", "Brave", "Helium"]);
         }
     }
 

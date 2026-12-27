@@ -36,7 +36,7 @@ Attune then lives in the tray and offers new versions itself.
 | SoundCloud | A browser window of its own | Songs that need Go+ are left out on a free account. After an ad, you catch up with the session. |
 | Cider (this fork) | The Cider desktop app | Uses Cider's local HTTP API (`http://127.0.0.1:10767`). Cider asks once for playback, queue and library access. Apple Music catalog IDs are shared with other Apple Music listeners. |
 
-The browser window uses Edge, Chrome or Brave with a separate profile, so your normal
+The browser window uses Edge, Chrome, Brave or Helium with a separate profile, so your normal
 browser isn't touched. Sign in there once.
 
 
