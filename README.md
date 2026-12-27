@@ -34,16 +34,16 @@ Attune then lives in the tray and offers new versions itself.
 | YouTube Music | A browser window of its own | Works signed out. After an ad, you catch up with the session. |
 | Apple Music | A browser window of its own | Full songs need a subscription. With previews only, you step out. The Microsoft Store app can't be used. |
 | SoundCloud | A browser window of its own | Songs that need Go+ are left out on a free account. After an ad, you catch up with the session. |
-| Cider (this fork) | The Cider desktop app | Uses Cider's local HTTP API (`http://127.0.0.1:10767`). Cider asks once for playback, queue and library access. Apple Music catalog IDs are shared with other Apple Music listeners. |
-| Limusic (this fork) | The Limusic desktop app | Uses Limusic's device link. Pair once with the code Limusic shows under Devices. YouTube Music video IDs are shared with other YouTube Music listeners. |
+| Cider | The Cider desktop app | Uses Cider's local HTTP API (`http://127.0.0.1:10767`). Cider asks once for playback, queue and library access. Apple Music catalog IDs are shared with other Apple Music listeners. |
+| Limusic | The Limusic desktop app | Uses Limusic's device link. Pair once with the code Limusic shows under Devices. YouTube Music video IDs are shared with other YouTube Music listeners. |
 
 The browser window uses Edge, Chrome, Brave, Brave Origin or Helium with a separate profile, so your normal
 browser isn't touched. Sign in there once.
 
 
-## Cider in this fork
+## Cider
 
-This fork adds [Cider](https://cider.sh) as a music app. Attune talks to Cider's
+[Cider](https://cider.sh) is supported as a music app. Attune talks to Cider's
 official local API instead of injecting a script into the app:
 
 - **Connect:** open Cider and click **Connect** on the Cider card. Cider shows a
@@ -62,14 +62,10 @@ official local API instead of injecting a script into the app:
   Attune's autoplay stops after the last queued song. Shuffle is switched off
   during a session (as with the other apps) and left off afterwards; repeat is
   restored. Local/Cider state is polled every ~450 ms.
-- **Updates:** this fork has no update feed; the official Attune updater is
-  disabled in `tauri.conf.json` and `updates.rs` so official releases can't
-  overwrite it.
 
+## Limusic
 
-## Limusic in this fork
-
-This fork adds [Limusic](https://github.com/SimoHypers/limusic) as a music app.
+[Limusic](https://github.com/SimoHypers/limusic) is supported as a music app.
 Limusic has no local control API; Attune joins Limusic's own **device link** as a
 remote device (the same link Limusic for Android uses) through Limusic's sync server.
 

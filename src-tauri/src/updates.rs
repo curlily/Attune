@@ -14,11 +14,6 @@ use tauri_plugin_updater::{Update, UpdaterExt};
 
 use crate::{error::AppError, state::AppState};
 
-/// This fork has no update feed of its own. Unless a build sets one (a fork
-/// with its own updater), checking never contacts the official Attune
-/// releases, which would replace this build with the upstream app.
-const UPDATES_ENABLED: bool = option_env!("ATTUNE_UPDATER_ENDPOINT").is_some();
-
 /// The update found by the last check, until it's installed.
 #[derive(Default)]
 pub struct PendingUpdate(Mutex<Option<Update>>);
@@ -61,7 +56,7 @@ pub async fn check_for_update(
     pending: State<'_, PendingUpdate>,
     automatic: bool,
 ) -> Result<Option<UpdateInfo>, AppError> {
-    if !UPDATES_ENABLED || (automatic && cfg!(debug_assertions)) {
+    if automatic && cfg!(debug_assertions) {
         return Ok(None);
     }
     let found = app
