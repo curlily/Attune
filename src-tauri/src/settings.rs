@@ -39,6 +39,9 @@ pub const FLASH_MS_RANGE: std::ops::RangeInclusive<u32> = 1_000..=5_000;
 
 const SETTINGS_FILE: &str = "settings.json";
 const REJOIN_FILE: &str = "rejoin.json";
+/// Cider's local API token. Kept out of settings.json so it never reaches
+/// the UI or logs.
+const CIDER_FILE: &str = "cider.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -335,6 +338,40 @@ impl Store {
             Err(error) => warn!(%error, "Could not delete the saved session"),
         }
     }
+
+    /// The saved Cider API token, if any.
+    pub fn load_cider_token(&self) -> Option<String> {
+        read_json::<CiderTokenFile>(&self.dir.join(CIDER_FILE))
+            .ok()
+            .flatten()
+            .map(|file| file.token)
+            .filter(|token| !token.is_empty())
+    }
+
+    pub fn save_cider_token(&self, token: &str, scopes: &[String]) -> io::Result<()> {
+        write_json(
+            &self.dir.join(CIDER_FILE),
+            &CiderTokenFile {
+                token: token.to_owned(),
+                scopes: scopes.to_vec(),
+            },
+        )
+    }
+
+    pub fn clear_cider_token(&self) {
+        match fs::remove_file(self.dir.join(CIDER_FILE)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => warn!(%error, "Could not delete the saved Cider token"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CiderTokenFile {
+    token: String,
+    #[serde(default)]
+    scopes: Vec<String>,
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {

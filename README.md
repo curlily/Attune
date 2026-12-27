@@ -34,9 +34,36 @@ Attune then lives in the tray and offers new versions itself.
 | YouTube Music | A browser window of its own | Works signed out. After an ad, you catch up with the session. |
 | Apple Music | A browser window of its own | Full songs need a subscription. With previews only, you step out. The Microsoft Store app can't be used. |
 | SoundCloud | A browser window of its own | Songs that need Go+ are left out on a free account. After an ad, you catch up with the session. |
+| Cider (this fork) | The Cider desktop app | Uses Cider's local HTTP API (`http://127.0.0.1:10767`). Cider asks once for playback, queue and library access. Apple Music catalog IDs are shared with other Apple Music listeners. |
 
 The browser window uses Edge, Chrome or Brave with a separate profile, so your normal
 browser isn't touched. Sign in there once.
+
+
+## Cider in this fork
+
+This fork adds [Cider](https://cider.sh) as a music app. Attune talks to Cider's
+official local API instead of injecting a script into the app:
+
+- **Connect:** open Cider and click **Connect** on the Cider card. Cider shows a
+  consent dialog for **playback**, **queue** and **library** access. The returned
+  token is stored in `cider.json` in Attune's app-data folder (separate from
+  `settings.json`, never sent to the UI or logs). If Cider rejects the token, Attune
+  asks again.
+- **Scopes:** `playback` (state, play/pause, seek, repeat, shuffle, autoplay),
+  `queue` (read and edit the queue) and `library` (catalog search through
+  `/api/v2/amapi/search`).
+- **What works:** shared queue and playback control, queue edits (insert, remove,
+  move), seeking, skip, repeat-one, autoplay setting, and Apple Music catalog
+  lookup for songs queued from other services. Songs found on the Apple Music
+  catalog are shared with other Apple Music listeners.
+- **Limits:** Cider's own autoplay recommendations aren't exposed by the API, so
+  Attune's autoplay stops after the last queued song. Shuffle is switched off
+  during a session (as with the other apps) and left off afterwards; repeat is
+  restored. Local/Cider state is polled every ~450 ms.
+- **Updates:** this fork has no update feed; the official Attune updater is
+  disabled in `tauri.conf.json` and `updates.rs` so official releases can't
+  overwrite it.
 
 ## What it does
 

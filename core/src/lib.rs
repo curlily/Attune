@@ -1,7 +1,9 @@
 mod error;
 
 pub mod bridge_controller;
+pub mod cider;
 pub mod cleanup;
+pub mod controller;
 pub mod detect;
 pub mod network;
 pub mod ports;

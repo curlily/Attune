@@ -140,6 +140,23 @@ pub fn soundcloud() -> Result<ProviderConfig> {
     })
 }
 
+/// Cider is a native .NET client Attune talks to over its local HTTP API
+/// (see `crate::cider`), not over CDP. This entry only carries its name
+/// and ID for the shared provider helpers.
+pub fn cider() -> ProviderConfig {
+    ProviderConfig {
+        id: ProviderId::Cider,
+        display_name: "Cider".to_owned(),
+        executable_path: PathBuf::from("Cider.exe"),
+        page_url: String::new(),
+        debugging_port: 0,
+        bridge_script: String::new(),
+        before_reload: None,
+        awake_in_background: false,
+        browser: None,
+    }
+}
+
 /// A browser Attune can use: Chromium-based, for the debug port and `--app`.
 struct ChromiumBrowser {
     name: &'static str,

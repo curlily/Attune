@@ -47,7 +47,26 @@ pub async fn detect_providers() -> Result<Vec<ProviderAvailability>> {
         providers::soundcloud()?,
     ];
     // All at once: each may wait on a debug port.
-    Ok(futures_util::future::join_all(configs.iter().map(|config| detect(&system, config))).await)
+    let mut found =
+        futures_util::future::join_all(configs.iter().map(|config| detect(&system, config))).await;
+    found.push(detect_cider().await);
+    Ok(found)
+}
+
+/// Cider is reachable through its local HTTP API rather than a debug port.
+async fn detect_cider() -> ProviderAvailability {
+    let base = crate::cider::base_url();
+    let online = crate::cider::probe(&base).await.is_some();
+    ProviderAvailability {
+        id: ProviderId::Cider,
+        display_name: "Cider".to_owned(),
+        installed: online || crate::cider::looks_installed(),
+        running: online,
+        ready: online,
+        unsupported: None,
+        in_browser: false,
+        browser: None,
+    }
 }
 
 async fn detect(system: &System, config: &ProviderConfig) -> ProviderAvailability {
@@ -134,6 +153,7 @@ pub fn provider_config(id: ProviderId) -> Result<ProviderConfig> {
         ProviderId::YoutubeMusic => providers::youtube_music(),
         ProviderId::AppleMusic => providers::apple_music(),
         ProviderId::SoundCloud => providers::soundcloud(),
+        ProviderId::Cider => Ok(providers::cider()),
     }
 }
 

@@ -25,7 +25,8 @@ use std::{
 };
 
 use attune_core::{
-    bridge_controller::{BridgeController, BridgeEvent},
+    bridge_controller::BridgeEvent,
+    controller::MusicController,
     protocol::SessionMusicState,
     session::{RuntimeStatus, SyncState},
 };
@@ -155,7 +156,7 @@ impl DiscordPresence {
 /// seek it reports, and after each session update (the app keeps quiet
 /// about changes a session makes). Holds it only weakly, so disconnecting
 /// isn't held up.
-pub fn follow_music_app(app: AppHandle, controller: &Arc<BridgeController>) {
+pub fn follow_music_app(app: AppHandle, controller: &Arc<MusicController>) {
     let mut events = controller.subscribe();
     let watched = Arc::downgrade(controller);
     let name = controller.provider_id().display_name();
@@ -185,7 +186,7 @@ pub fn follow_music_app(app: AppHandle, controller: &Arc<BridgeController>) {
 /// it's gone.
 async fn read_music_app(
     presence: &DiscordPresence,
-    watched: &Weak<BridgeController>,
+    watched: &Weak<MusicController>,
     name: &str,
 ) -> bool {
     let Some(controller) = watched.upgrade() else {

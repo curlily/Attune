@@ -12,6 +12,8 @@ use std::{
 use crate::{error::AppError, state::AppState};
 use attune_core::{
     bridge_controller::{BridgeController, BridgeEvent},
+    cider::{self, CiderBridge},
+    controller::MusicController,
     detect::{detect_providers, provider_config, ProviderAvailability},
     protocol::SessionMusicState,
     structs::{PlayState, ProviderId},
@@ -24,7 +26,7 @@ use tracing::{info, warn};
 /// The connected provider, without holding the lock across provider calls.
 pub(crate) async fn connected_controller(
     state: &AppState,
-) -> Result<Arc<BridgeController>, AppError> {
+) -> Result<Arc<MusicController>, AppError> {
     let controller = state
         .controller
         .lock()
@@ -51,7 +53,14 @@ pub(crate) async fn connect(
         return Err(attune_core::Error::AlreadyConnected.into());
     }
     let _connecting = state.mark_connecting(id);
-    let controller = Arc::new(BridgeController::initialise(provider_config(id)?).await?);
+    let controller = if id == ProviderId::Cider {
+        connect_cider(state).await?
+    } else {
+        MusicController::Cdp(Box::new(
+            BridgeController::initialise(provider_config(id)?).await?,
+        ))
+    };
+    let controller = Arc::new(controller);
     watch_for_loss(app.clone(), &controller);
     crate::discord::follow_music_app(app.clone(), &controller);
     *controller_slot = Some(controller);
@@ -67,11 +76,43 @@ pub(crate) async fn connect(
     Ok(())
 }
 
+/// Connect Cider through its local HTTP API. Uses the saved token when
+/// Cider still accepts it; otherwise asks Cider for a new one (Cider shows
+/// a consent dialog) and remembers it.
+async fn connect_cider(state: &AppState) -> Result<MusicController, AppError> {
+    let base = cider::base_url();
+    if cider::probe(&base).await.is_none() {
+        return Err(attune_core::Error::CiderUnavailable {
+            url: base,
+            message: "Cider isn't answering on its local API".to_owned(),
+        }
+        .into());
+    }
+    if let Some(token) = state.store.load_cider_token() {
+        match CiderBridge::initialise(base.clone(), token).await {
+            Ok(bridge) => return Ok(MusicController::Cider(bridge)),
+            Err(error) if cider::is_auth_error(&error) => {
+                state.store.clear_cider_token();
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+    let credentials = cider::request_credentials(&base).await?;
+    if let Err(error) = state
+        .store
+        .save_cider_token(&credentials.token, &credentials.scopes)
+    {
+        warn!(%error, "Could not save the Cider token");
+    }
+    let bridge = CiderBridge::initialise(base, credentials.token).await?;
+    Ok(MusicController::Cider(bridge))
+}
+
 /// When the music app goes away (closed, or reopened without the debug
 /// port), let go of it: close the session, keeping the seat to rejoin after
 /// reconnecting, and send the user back to the connect screen. Holds only a
 /// weak reference, so a deliberate disconnect isn't kept waiting.
-fn watch_for_loss(app: AppHandle, controller: &Arc<BridgeController>) {
+fn watch_for_loss(app: AppHandle, controller: &Arc<MusicController>) {
     let mut events = controller.subscribe();
     let watched = Arc::downgrade(controller);
     tauri::async_runtime::spawn(async move {
@@ -86,7 +127,7 @@ fn watch_for_loss(app: AppHandle, controller: &Arc<BridgeController>) {
     });
 }
 
-async fn provider_lost(app: &AppHandle, watched: &Weak<BridgeController>) {
+async fn provider_lost(app: &AppHandle, watched: &Weak<MusicController>) {
     let state = app.state::<AppState>();
     let controller = {
         let mut slot = state.controller.lock().await;
@@ -98,9 +139,7 @@ async fn provider_lost(app: &AppHandle, watched: &Weak<BridgeController>) {
     let Some(controller) = controller else {
         return;
     };
-    let name = provider_config(controller.provider_id())
-        .map(|config| config.display_name)
-        .unwrap_or_else(|_| "Your music app".to_owned());
+    let name = controller.provider_id().display_name().to_owned();
     warn!(provider = %name, "Lost the music app");
 
     // Bounded: a create or join still talking to the dead app holds the

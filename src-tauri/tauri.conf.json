@@ -37,7 +37,7 @@
     "targets": [
       "nsis"
     ],
-    "createUpdaterArtifacts": true,
+    "createUpdaterArtifacts": false,
     "resources": {
       "../LICENSE": "LICENSE.txt",
       "notices/THIRD-PARTY-NOTICES.txt": "THIRD-PARTY-NOTICES.txt"
@@ -73,9 +73,7 @@
     },
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDMyNzAzQ0Q3OEFFMUY0MjIKUldRaTlPR0sxenh3TXRLcXp0R3E3YU5KMmlNUHAwVzlWcUdaSHZkNzFNT0JPY0VqcjVMRGd0NkQK",
-      "endpoints": [
-        "https://github.com/curlily/Attune/releases/latest/download/latest.json"
-      ],
+      "endpoints": [],
       "windows": {
         "installMode": "passive"
       }

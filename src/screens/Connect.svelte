@@ -28,10 +28,22 @@
   const DOWNLOAD: Partial<Record<ProviderId, string>> = {
     Tidal: "https://tidal.com/download",
     Spotify: "https://www.spotify.com/download/windows/",
+    Cider: "https://cider.sh/downloads",
   };
 
   function describe(provider: ProviderAvailability): { state: string; note?: string; action?: string } {
     if (provider.id === app.connected) return { state: "Connected", action: "Keep" };
+    if (provider.id === "Cider") {
+      if (provider.ready)
+        return {
+          state: "Ready",
+          note: "Cider will ask you to allow the connection. Allow playback, queue and library access.",
+          action: "Connect",
+        };
+      if (provider.installed)
+        return { state: "Open Cider", note: "Open Cider and sign in; Attune connects once it's running." };
+      return { state: "Not installed" };
+    }
     if (provider.unsupported) return { state: "Not supported", note: provider.unsupported };
     if (provider.ready) return { state: "Ready", action: "Connect" };
     if (provider.inBrowser) {
