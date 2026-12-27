@@ -452,11 +452,18 @@ impl CiderApi {
             .send()
             .await
             .ok()?;
-        if !response.status().is_success() {
-            return None;
+        let status = response.status();
+        let parsed: Value = response.json().await.unwrap_or(Value::Null);
+        if status.is_success() {
+            return Some(
+                serde_json::from_value(parsed.get("data").cloned().unwrap_or(Value::Null))
+                    .unwrap_or_default(),
+            );
         }
-        let parsed: Value = response.json().await.ok()?;
-        serde_json::from_value(parsed.get("data").cloned().unwrap_or(Value::Null)).ok()
+        // Cider 4.1 answers 403 UNAUTHORIZED_APP_TOKEN on /client/info without a
+        // token (despite documenting it as scope-free). Any HTTP answer still
+        // proves the local API is up; the token check happens on connect.
+        Some(ClientInfo::default())
     }
 }
 
