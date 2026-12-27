@@ -100,6 +100,13 @@ pub enum Error {
         message: String,
     },
 
+    // --- Limusic (device link) ------------------------------------------
+    #[error("Limusic isn't reachable: {message}")]
+    LimusicUnavailable { message: String },
+
+    #[error("Limusic pairing failed ({code}): {message}")]
+    LimusicPairing { code: String, message: String },
+
     #[error("provider bridge call {method} failed: {message}")]
     BridgeCallFailed {
         method: &'static str,

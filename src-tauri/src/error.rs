@@ -68,6 +68,9 @@ fn plain_core(error: &attune_core::Error) -> String {
     if let Some(message) = attune_core::cider::friendly_error(error) {
         return message;
     }
+    if let Some(message) = attune_core::limusic::friendly_error(error) {
+        return message;
+    }
     let text = match error {
         NotConnected => "Connect your music app first.",
         AlreadyConnected => "A music app is already connected.",
@@ -91,6 +94,7 @@ fn plain_core(error: &attune_core::Error) -> String {
         | EventChannelClosed => "Your music app didn't respond. Try again.",
         TrackUnavailable { .. } => "Your music app doesn't have this song.",
         CiderUnavailable { .. } | CiderApi { .. } => "Cider didn't respond. Try again.",
+        LimusicUnavailable { .. } | LimusicPairing { .. } => "Limusic didn't respond. Try again.",
         InvalidServerUrl { .. } => "That isn't a server address. It starts with wss:// or ws://.",
         InvalidJoinCode => "A join code has four letters, like KWPZ.",
         WebSocket(_) | TransportClosed => {

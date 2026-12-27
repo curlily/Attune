@@ -9,8 +9,6 @@ use std::collections::BTreeSet;
 
 use attune_protocol::TrackDescriptor;
 
-use super::api::TrackData;
-
 const MAX_LENGTH_DIFFERENCE_MS: u64 = 4_000;
 const ACCEPT_SCORE: f64 = 60.0;
 const CONFIDENT_SCORE: f64 = 85.0;
@@ -324,7 +322,7 @@ fn artist_words(artists: &[String]) -> Vec<String> {
 
 /// Score a candidate for a wanted song, or `None` when it is plainly a
 /// different song or recording.
-pub fn score(wanted: &TrackDescriptor, candidate: &TrackData) -> Option<f64> {
+pub fn score(wanted: &TrackDescriptor, candidate: &TrackDescriptor) -> Option<f64> {
     if let (Some(isrc), Some(candidate_isrc)) = (&wanted.isrc, &candidate.isrc) {
         if isrc.eq_ignore_ascii_case(candidate_isrc) {
             return Some(1000.0);
@@ -383,9 +381,9 @@ pub fn score(wanted: &TrackDescriptor, candidate: &TrackData) -> Option<f64> {
 /// Pick the best candidate; returns the candidate and its score.
 pub fn pick_best<'a>(
     wanted: &TrackDescriptor,
-    candidates: &'a [TrackData],
-) -> Option<(&'a TrackData, f64)> {
-    let mut best: Option<(&TrackData, f64)> = None;
+    candidates: &'a [TrackDescriptor],
+) -> Option<(&'a TrackDescriptor, f64)> {
+    let mut best: Option<(&TrackDescriptor, f64)> = None;
     for candidate in candidates {
         let Some(value) = score(wanted, candidate) else {
             continue;
@@ -443,15 +441,16 @@ mod tests {
         }
     }
 
-    fn candidate(title: &str, artist: &str, duration_ms: u64) -> TrackData {
-        TrackData {
-            catalog_id: Some("1".to_owned()),
+    fn candidate(title: &str, artist: &str, duration_ms: u64) -> TrackDescriptor {
+        TrackDescriptor {
             title: title.to_owned(),
             artists: vec![artist.to_owned()],
             isrc: None,
             album: None,
             duration_ms: Some(duration_ms),
             cover_url: None,
+            provider: Some("YoutubeMusic".to_owned()),
+            provider_track_id: Some("1".to_owned()),
         }
     }
 

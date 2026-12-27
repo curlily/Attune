@@ -1,9 +1,10 @@
 //! The connected music provider, whichever transport it uses.
 //!
 //! Most providers are Chromium apps driven over CDP through
-//! [`BridgeController`]; Cider is driven natively over its local HTTP API.
-//! Both implement [`ProviderBridge`], and this enum lets the app hold one
-//! connected provider without caring which transport is behind it.
+//! [`BridgeController`]; Cider is driven over its local HTTP API and Limusic
+//! through its device link. They all implement [`ProviderBridge`], and this
+//! enum lets the app hold one connected provider without caring which
+//! transport is behind it.
 
 use std::future::Future;
 
@@ -14,6 +15,7 @@ use crate::{
     Result,
     bridge_controller::{ApplyOutcome, BridgeController, BridgeEvent},
     cider::CiderBridge,
+    limusic::LimusicBridge,
     protocol::{QueueEntry, SessionMusicState, SessionOperation, SessionSnapshot, TrackDescriptor},
     session::ProviderBridge,
     structs::{PlayState, ProviderId, Track},
@@ -22,6 +24,7 @@ use crate::{
 pub enum MusicController {
     Cdp(Box<BridgeController>),
     Cider(CiderBridge),
+    Limusic(Box<LimusicBridge>),
 }
 
 impl MusicController {
@@ -29,6 +32,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.provider_id(),
             Self::Cider(controller) => controller.provider_id(),
+            Self::Limusic(controller) => controller.provider_id(),
         }
     }
 
@@ -36,6 +40,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.subscribe(),
             Self::Cider(controller) => controller.subscribe(),
+            Self::Limusic(controller) => controller.subscribe(),
         }
     }
 
@@ -43,6 +48,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.is_closed(),
             Self::Cider(controller) => controller.is_closed(),
+            Self::Limusic(controller) => controller.is_closed(),
         }
     }
 
@@ -50,6 +56,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.get_session_state().await,
             Self::Cider(controller) => controller.get_session_state().await,
+            Self::Limusic(controller) => controller.get_session_state().await,
         }
     }
 
@@ -57,6 +64,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.get_playstate().await,
             Self::Cider(controller) => controller.get_playstate().await,
+            Self::Limusic(controller) => controller.get_playstate().await,
         }
     }
 
@@ -64,6 +72,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.play_track(track).await,
             Self::Cider(controller) => controller.play_track(track).await,
+            Self::Limusic(controller) => controller.play_track(track).await,
         }
     }
 
@@ -71,6 +80,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.pause().await,
             Self::Cider(controller) => controller.pause().await,
+            Self::Limusic(controller) => controller.pause().await,
         }
     }
 
@@ -78,6 +88,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.resume().await,
             Self::Cider(controller) => controller.resume().await,
+            Self::Limusic(controller) => controller.resume().await,
         }
     }
 
@@ -85,6 +96,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.seek(position_ms).await,
             Self::Cider(controller) => controller.seek(position_ms).await,
+            Self::Limusic(controller) => controller.seek(position_ms).await,
         }
     }
 
@@ -92,6 +104,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.next().await,
             Self::Cider(controller) => controller.next().await,
+            Self::Limusic(controller) => controller.next().await,
         }
     }
 
@@ -99,6 +112,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.previous().await,
             Self::Cider(controller) => controller.previous().await,
+            Self::Limusic(controller) => controller.previous().await,
         }
     }
 
@@ -106,6 +120,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.add_to_queue(tracks).await,
             Self::Cider(controller) => controller.add_to_queue(tracks).await,
+            Self::Limusic(controller) => controller.add_to_queue(tracks).await,
         }
     }
 
@@ -113,6 +128,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.move_queue_item(from_index, to_index).await,
             Self::Cider(controller) => controller.move_queue_item(from_index, to_index).await,
+            Self::Limusic(controller) => controller.move_queue_item(from_index, to_index).await,
         }
     }
 
@@ -120,6 +136,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.remove_from_queue(index).await,
             Self::Cider(controller) => controller.remove_from_queue(index).await,
+            Self::Limusic(controller) => controller.remove_from_queue(index).await,
         }
     }
 
@@ -127,6 +144,7 @@ impl MusicController {
         match self {
             Self::Cdp(controller) => controller.dispose().await,
             Self::Cider(controller) => controller.dispose().await,
+            Self::Limusic(controller) => controller.dispose().await,
         }
     }
 }
@@ -140,6 +158,7 @@ impl ProviderBridge for MusicController {
         match self {
             Self::Cdp(controller) => BridgeController::apply_snapshot(controller, snapshot).await,
             Self::Cider(controller) => CiderBridge::apply_snapshot(controller, snapshot).await,
+            Self::Limusic(controller) => LimusicBridge::apply_snapshot(controller, snapshot).await,
         }
     }
 
@@ -147,6 +166,9 @@ impl ProviderBridge for MusicController {
         match self {
             Self::Cdp(controller) => BridgeController::apply_operation(controller, operation).await,
             Self::Cider(controller) => CiderBridge::apply_operation(controller, operation).await,
+            Self::Limusic(controller) => {
+                LimusicBridge::apply_operation(controller, operation).await
+            }
         }
     }
 
@@ -158,6 +180,7 @@ impl ProviderBridge for MusicController {
         match self {
             Self::Cdp(controller) => BridgeController::prefetch(controller, &entries).await,
             Self::Cider(controller) => controller.prefetch(&entries).await,
+            Self::Limusic(controller) => controller.prefetch(&entries).await,
         }
     }
 
@@ -165,6 +188,7 @@ impl ProviderBridge for MusicController {
         match self {
             Self::Cdp(controller) => controller.prepare_for_session().await,
             Self::Cider(controller) => controller.prepare_for_session().await,
+            Self::Limusic(controller) => controller.prepare_for_session().await,
         }
     }
 
@@ -172,6 +196,7 @@ impl ProviderBridge for MusicController {
         match self {
             Self::Cdp(controller) => controller.restore_after_session(previous).await,
             Self::Cider(controller) => controller.restore_after_session(previous).await,
+            Self::Limusic(controller) => controller.restore_after_session(previous).await,
         }
     }
 
@@ -179,6 +204,7 @@ impl ProviderBridge for MusicController {
         match self {
             Self::Cdp(controller) => controller.set_autoplay(enabled).await,
             Self::Cider(controller) => controller.set_autoplay(enabled).await,
+            Self::Limusic(controller) => controller.set_autoplay(enabled).await,
         }
     }
 
@@ -186,6 +212,7 @@ impl ProviderBridge for MusicController {
         match self {
             Self::Cdp(controller) => controller.recommend(&entry).await,
             Self::Cider(controller) => controller.recommend(&entry).await,
+            Self::Limusic(controller) => controller.recommend(&entry).await,
         }
     }
 }

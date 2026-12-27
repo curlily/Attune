@@ -7,7 +7,6 @@
 //! reports changes the user makes in Cider back to the session.
 
 mod api;
-mod matcher;
 
 pub use api::{
     APP_NAME, CiderApi, CiderCredentials, ClientInfo, DEFAULT_BASE_URL, SCOPES, base_url,
@@ -95,6 +94,7 @@ fn provider_from_label(label: &str) -> Option<ProviderId> {
         "applemusic" | "apple-music" => Some(ProviderId::AppleMusic),
         "soundcloud" => Some(ProviderId::SoundCloud),
         "cider" => Some(ProviderId::Cider),
+        "limusic" => Some(ProviderId::Limusic),
         _ => None,
     }
 }
@@ -107,6 +107,7 @@ fn provider_label(provider: ProviderId) -> &'static str {
         ProviderId::AppleMusic => "AppleMusic",
         ProviderId::SoundCloud => "SoundCloud",
         ProviderId::Cider => "AppleMusic",
+        ProviderId::Limusic => "YoutubeMusic",
     }
 }
 
@@ -585,20 +586,29 @@ impl CiderBridge {
             return Ok(Some(id));
         }
         let mut best: Option<(String, f64)> = None;
-        for term in matcher::search_terms(track) {
+        for term in crate::matcher::search_terms(track) {
             if term.trim().is_empty() {
                 continue;
             }
-            let candidates = self.api.search_songs(&term, SEARCH_LIMIT).await?;
-            if let Some((candidate, score)) = matcher::pick_best(track, &candidates) {
-                if let Some(id) = candidate.catalog_id.clone().filter(|id| is_catalog_id(id))
+            let candidates: Vec<TrackDescriptor> = self
+                .api
+                .search_songs(&term, SEARCH_LIMIT)
+                .await?
+                .iter()
+                .map(descriptor_from_track)
+                .collect();
+            if let Some((candidate, score)) = crate::matcher::pick_best(track, &candidates) {
+                if let Some(id) = candidate
+                    .provider_track_id
+                    .clone()
+                    .filter(|id| is_catalog_id(id))
                     && best
                         .as_ref()
                         .is_none_or(|(_, best_score)| score > *best_score)
                 {
                     best = Some((id, score));
                 }
-                if matcher::is_confident(score) {
+                if crate::matcher::is_confident(score) {
                     break;
                 }
             }
@@ -606,7 +616,7 @@ impl CiderBridge {
         let Some((id, score)) = best else {
             return Ok(None);
         };
-        if !matcher::acceptable(score) {
+        if !crate::matcher::acceptable(score) {
             return Ok(None);
         }
         self.cache

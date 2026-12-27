@@ -4,7 +4,14 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 
-export type ProviderId = "Tidal" | "Spotify" | "YoutubeMusic" | "AppleMusic" | "SoundCloud" | "Cider";
+export type ProviderId =
+  | "Tidal"
+  | "Spotify"
+  | "YoutubeMusic"
+  | "AppleMusic"
+  | "SoundCloud"
+  | "Cider"
+  | "Limusic";
 
 export interface ProviderAvailability {
   id: ProviderId;
@@ -18,6 +25,8 @@ export interface ProviderAvailability {
   inBrowser: boolean;
   /** The browser that window opens in ("Edge"). */
   browser: string | null;
+  /** A one-time pairing has been done (Limusic device link). */
+  paired: boolean;
 }
 
 export interface ProviderOverview {
@@ -216,7 +225,8 @@ export const api = {
   updateSettings: (update: SettingsUpdate) => invoke<Settings>("update_settings", { update }),
 
   getProviders: () => invoke<ProviderOverview>("get_providers"),
-  connectProvider: (id: ProviderId) => invoke<void>("connect_provider", { id }),
+  connectProvider: (id: ProviderId, code?: string) =>
+    invoke<void>("connect_provider", { id, code: code ?? null }),
   disconnectProvider: () => invoke<void>("disconnect_provider"),
   /** Cover art of what the connected app is playing, if it has one. */
   coverUrl: async () => (await invoke<PlayState>("get_playstate")).track?.cover_url ?? null,

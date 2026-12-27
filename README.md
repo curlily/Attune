@@ -35,6 +35,7 @@ Attune then lives in the tray and offers new versions itself.
 | Apple Music | A browser window of its own | Full songs need a subscription. With previews only, you step out. The Microsoft Store app can't be used. |
 | SoundCloud | A browser window of its own | Songs that need Go+ are left out on a free account. After an ad, you catch up with the session. |
 | Cider (this fork) | The Cider desktop app | Uses Cider's local HTTP API (`http://127.0.0.1:10767`). Cider asks once for playback, queue and library access. Apple Music catalog IDs are shared with other Apple Music listeners. |
+| Limusic (this fork) | The Limusic desktop app | Uses Limusic's device link. Pair once with the code Limusic shows under Devices. YouTube Music video IDs are shared with other YouTube Music listeners. |
 
 The browser window uses Edge, Chrome, Brave, Brave Origin or Helium with a separate profile, so your normal
 browser isn't touched. Sign in there once.
@@ -64,6 +65,27 @@ official local API instead of injecting a script into the app:
 - **Updates:** this fork has no update feed; the official Attune updater is
   disabled in `tauri.conf.json` and `updates.rs` so official releases can't
   overwrite it.
+
+
+## Limusic in this fork
+
+This fork adds [Limusic](https://github.com/SimoHypers/limusic) as a music app.
+Limusic has no local control API; Attune joins Limusic's own **device link** as a
+remote device (the same link Limusic for Android uses) through Limusic's sync server.
+
+- **Pair:** open Limusic, go to **Devices**, choose to show a pairing code, then enter
+  the 6-letter code on the Limusic card in Attune and click **Pair**. Attune claims the
+  link on `wss://sync.limusic.app/ws` and stores the link secret in `limusic.json` in
+  Attune's app-data folder (never in `settings.json`, the UI or logs). After pairing,
+  Connect uses the saved link.
+- **What works:** reading the current song, playback position and queue; play/pause,
+  seek, next/previous; queue insert, remove and move; repeat/autoplay settings; and
+  YouTube Music catalog search (used to find songs queued from other services).
+- **Limits:** Limusic's device link shares a queue window (20 played rows, the current
+  song and up to 100 upcoming); longer upcoming queues are cut at 100. Removing the
+  last song leaves Limusic paused on it. Limusic doesn't expose radio/autoplay
+  recommendations through the link, so Attune's autoplay stops after the last queued
+  song. Track matching uses YouTube Music's public search endpoint.
 
 ## What it does
 

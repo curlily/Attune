@@ -9,12 +9,13 @@ use std::{
     time::Duration,
 };
 
-use crate::{error::AppError, state::AppState};
+use crate::{error::AppError, settings::LimusicLink, state::AppState};
 use attune_core::{
     bridge_controller::{BridgeController, BridgeEvent},
     cider::{self, CiderBridge},
     controller::MusicController,
     detect::{detect_providers, provider_config, ProviderAvailability},
+    limusic::{self, LimusicBridge},
     protocol::SessionMusicState,
     structs::{PlayState, ProviderId},
 };
@@ -47,6 +48,7 @@ pub(crate) async fn connect(
     app: &AppHandle,
     state: &AppState,
     id: ProviderId,
+    code: Option<String>,
 ) -> Result<(), AppError> {
     let mut controller_slot = state.controller.lock().await;
     if controller_slot.is_some() {
@@ -55,6 +57,8 @@ pub(crate) async fn connect(
     let _connecting = state.mark_connecting(id);
     let controller = if id == ProviderId::Cider {
         connect_cider(state).await?
+    } else if id == ProviderId::Limusic {
+        connect_limusic(state, code).await?
     } else {
         MusicController::Cdp(Box::new(
             BridgeController::initialise(provider_config(id)?).await?,
@@ -106,6 +110,61 @@ async fn connect_cider(state: &AppState) -> Result<MusicController, AppError> {
     }
     let bridge = CiderBridge::initialise(base, credentials.token).await?;
     Ok(MusicController::Cider(bridge))
+}
+
+/// Connect Limusic through its device link. A non-empty `code` is the
+/// 6-character pairing code Limusic shows under Devices; without one the
+/// saved pairing is used.
+async fn connect_limusic(
+    state: &AppState,
+    code: Option<String>,
+) -> Result<MusicController, AppError> {
+    let code = code.unwrap_or_default().trim().to_owned();
+    let saved = state.store.load_limusic_link();
+    let (server, secret, device_id, just_paired) = if !code.is_empty() {
+        let server = saved
+            .as_ref()
+            .map(|link| link.server.clone())
+            .filter(|server| !server.is_empty())
+            .unwrap_or_else(limusic::server_url);
+        let secret = limusic::pair_device(&server, &code).await?;
+        let device_id = saved
+            .as_ref()
+            .map(|link| link.device_id.clone())
+            .unwrap_or_else(attune_core::network::new_client_id);
+        let link = LimusicLink {
+            secret: secret.clone(),
+            server: server.clone(),
+            device_id: device_id.clone(),
+        };
+        if let Err(error) = state.store.save_limusic_link(&link) {
+            warn!(%error, "Could not save the Limusic pairing");
+        }
+        (server, secret, device_id, true)
+    } else if let Some(link) = saved {
+        let server = if link.server.is_empty() {
+            limusic::server_url()
+        } else {
+            link.server
+        };
+        (server, link.secret, link.device_id, false)
+    } else {
+        return Err(attune_core::Error::LimusicPairing {
+            code: "pair_code_missing".to_owned(),
+            message: "Enter the pairing code Limusic shows under Devices.".to_owned(),
+        }
+        .into());
+    };
+    match LimusicBridge::initialise(server, secret, device_id).await {
+        Ok(bridge) => Ok(MusicController::Limusic(Box::new(bridge))),
+        Err(error) => {
+            if matches!(error, attune_core::Error::LimusicPairing { .. }) {
+                state.store.clear_limusic_link();
+            }
+            let _ = just_paired;
+            Err(error.into())
+        }
+    }
 }
 
 /// When the music app goes away (closed, or reopened without the debug
@@ -173,6 +232,9 @@ pub(crate) async fn auto_connect(app: &AppHandle, state: &AppState, at_login: bo
     let Some(id) = last else {
         return;
     };
+    if id == ProviderId::Limusic && state.store.load_limusic_link().is_none() {
+        return;
+    }
     let ready = match detect_providers().await {
         Ok(found) => found
             .iter()
@@ -188,7 +250,7 @@ pub(crate) async fn auto_connect(app: &AppHandle, state: &AppState, at_login: bo
     if !ready {
         info!(?id, "Starting the last music app with Attune");
     }
-    match connect(app, state, id).await {
+    match connect(app, state, id, None).await {
         Ok(()) => info!(?id, "Reconnected to the last music app"),
         Err(error) => warn!(%error, "Reconnecting to the last music app failed"),
     }
@@ -220,8 +282,15 @@ pub async fn get_providers(state: State<'_, AppState>) -> Result<ProviderOvervie
             .as_ref()
             .map(|controller| controller.provider_id()),
     };
+    let mut providers = detect_providers().await?;
+    let limusic_paired = state.store.load_limusic_link().is_some();
+    for provider in &mut providers {
+        if provider.id == ProviderId::Limusic {
+            provider.paired = limusic_paired;
+        }
+    }
     Ok(ProviderOverview {
-        providers: detect_providers().await?,
+        providers,
         connected,
         connecting: state.connecting(),
     })
@@ -235,8 +304,9 @@ pub async fn connect_provider(
     app: AppHandle,
     state: State<'_, AppState>,
     id: ProviderId,
+    code: Option<String>,
 ) -> Result<(), AppError> {
-    connect(&app, &state, id).await
+    connect(&app, &state, id, code).await
 }
 
 #[tauri::command]

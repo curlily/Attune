@@ -10,6 +10,7 @@ pub enum ProviderId {
     AppleMusic,
     SoundCloud,
     Cider,
+    Limusic,
 }
 
 impl ProviderId {
@@ -22,6 +23,7 @@ impl ProviderId {
             Self::AppleMusic => "apple-music",
             Self::SoundCloud => "soundcloud",
             Self::Cider => "cider",
+            Self::Limusic => "limusic",
         }
     }
 
@@ -34,6 +36,7 @@ impl ProviderId {
             Self::AppleMusic => "Apple Music",
             Self::SoundCloud => "SoundCloud",
             Self::Cider => "Cider",
+            Self::Limusic => "Limusic",
         }
     }
 }

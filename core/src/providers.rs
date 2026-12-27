@@ -157,6 +157,22 @@ pub fn cider() -> ProviderConfig {
     }
 }
 
+/// Limusic is a native YouTube Music client Attune talks to through its
+/// device link (see `crate::limusic`), not over CDP.
+pub fn limusic() -> ProviderConfig {
+    ProviderConfig {
+        id: ProviderId::Limusic,
+        display_name: "Limusic".to_owned(),
+        executable_path: PathBuf::from("limusic-app.exe"),
+        page_url: String::new(),
+        debugging_port: 0,
+        bridge_script: String::new(),
+        before_reload: None,
+        awake_in_background: false,
+        browser: None,
+    }
+}
+
 /// A browser Attune can use: Chromium-based, for the debug port and `--app`.
 struct ChromiumBrowser {
     name: &'static str,

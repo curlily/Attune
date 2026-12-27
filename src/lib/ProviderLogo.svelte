@@ -5,12 +5,13 @@
   import appleMusic from "../assets/apple-music.svg";
   import soundcloud from "../assets/soundcloud.svg";
   import cider from "../assets/cider.svg";
+  import limusic from "../assets/limusic.svg";
 
   // Accepts the Rust ID ("Tidal", "YoutubeMusic") or the participant label
   // ("tidal", "youtube-music").
   let { provider, size = 16 }: { provider?: string | null; size?: number } = $props();
 
-  const LOGOS: Record<string, string> = { tidal, spotify, youtubemusic: youtubeMusic, applemusic: appleMusic, soundcloud, cider };
+  const LOGOS: Record<string, string> = { tidal, spotify, youtubemusic: youtubeMusic, applemusic: appleMusic, soundcloud, cider, limusic };
   let url = $derived(provider ? LOGOS[provider.toLowerCase().replaceAll("-", "")] : undefined);
 </script>
 

@@ -42,6 +42,9 @@ const REJOIN_FILE: &str = "rejoin.json";
 /// Cider's local API token. Kept out of settings.json so it never reaches
 /// the UI or logs.
 const CIDER_FILE: &str = "cider.json";
+/// Limusic device-link pairing (secret, server, device id). Kept out of
+/// settings.json so the secret never reaches the UI or logs.
+const LIMUSIC_FILE: &str = "limusic.json";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
@@ -365,6 +368,25 @@ impl Store {
             Err(error) => warn!(%error, "Could not delete the saved Cider token"),
         }
     }
+
+    pub fn load_limusic_link(&self) -> Option<LimusicLink> {
+        read_json::<LimusicLink>(&self.dir.join(LIMUSIC_FILE))
+            .ok()
+            .flatten()
+            .filter(|link| !link.secret.is_empty())
+    }
+
+    pub fn save_limusic_link(&self, link: &LimusicLink) -> io::Result<()> {
+        write_json(&self.dir.join(LIMUSIC_FILE), link)
+    }
+
+    pub fn clear_limusic_link(&self) {
+        match fs::remove_file(self.dir.join(LIMUSIC_FILE)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => warn!(%error, "Could not delete the saved Limusic link"),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -372,6 +394,24 @@ struct CiderTokenFile {
     token: String,
     #[serde(default)]
     scopes: Vec<String>,
+}
+
+/// A paired Limusic device link.
+#[derive(Clone, Serialize, Deserialize)]
+pub struct LimusicLink {
+    pub secret: String,
+    #[serde(default)]
+    pub server: String,
+    pub device_id: String,
+}
+
+impl std::fmt::Debug for LimusicLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LimusicLink")
+            .field("server", &self.server)
+            .field("device_id", &self.device_id)
+            .finish_non_exhaustive()
+    }
 }
 
 fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
