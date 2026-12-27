@@ -60,7 +60,7 @@ const SEEK_THRESHOLD_MS: i64 = 1_500;
 const POSITION_TOLERANCE_MS: u64 = 900;
 const SEEK_MIN_MS: u64 = 300;
 const QUEUE_SETTLE_MS: u64 = 5_000;
-const SUPPRESS_AFTER_APPLY_MS: u64 = 800;
+const SUPPRESS_AFTER_APPLY_MS: u64 = 300;
 const SUPPRESS_DURING_APPLY_SECS: u64 = 4;
 const RECONNECT_LOST_AFTER: Duration = Duration::from_secs(20);
 
@@ -1104,11 +1104,6 @@ impl LimusicBridge {
             is_playing,
         };
         if index == 0 {
-            {
-                let mut inner = self.inner.lock().await;
-                inner.suppress_until =
-                    Instant::now() + Duration::from_secs(SUPPRESS_DURING_APPLY_SECS);
-            }
             self.align_remote(wanted).await?;
             let mut inner = self.inner.lock().await;
             let now = Instant::now();
@@ -1124,7 +1119,6 @@ impl LimusicBridge {
                     .map(|s| s.repeat.clone())
                     .unwrap_or_default(),
             ));
-            inner.suppress_until = now + Duration::from_millis(SUPPRESS_AFTER_APPLY_MS);
             return Ok(ApplyOutcome::default());
         }
         let rest = entries[index..].to_vec();
@@ -1433,15 +1427,13 @@ impl LimusicBridge {
             } => {
                 let _guard = self.ops.lock().await;
                 {
-                    let mut inner = self.inner.lock().await;
+                    let inner = self.inner.lock().await;
                     if inner.entries.first().map(|entry| &entry.entry_id) != Some(entry_id) {
                         return Err(Error::BridgeCallFailed {
                             method: "applyOperation",
                             message: "Cannot seek a track that is not currently playing".to_owned(),
                         });
                     }
-                    inner.suppress_until =
-                        Instant::now() + Duration::from_secs(SUPPRESS_DURING_APPLY_SECS);
                 }
                 self.send_remote(&RemoteAction::Seek {
                     position_ms: *position_ms as i64,
@@ -1469,17 +1461,11 @@ impl LimusicBridge {
                             .map(|s| s.repeat.clone())
                             .unwrap_or_default(),
                     ));
-                    inner.suppress_until = now + Duration::from_millis(SUPPRESS_AFTER_APPLY_MS);
                 }
                 Ok(ApplyOutcome::default())
             }
             SessionOperation::PlaybackSetPlaying { is_playing } => {
                 let _guard = self.ops.lock().await;
-                {
-                    let mut inner = self.inner.lock().await;
-                    inner.suppress_until =
-                        Instant::now() + Duration::from_secs(SUPPRESS_DURING_APPLY_SECS);
-                }
                 if *is_playing {
                     self.send_remote(&RemoteAction::Play).await?;
                 } else {
@@ -1504,7 +1490,6 @@ impl LimusicBridge {
                             .map(|s| s.repeat.clone())
                             .unwrap_or_default(),
                     ));
-                    inner.suppress_until = now + Duration::from_millis(SUPPRESS_AFTER_APPLY_MS);
                 }
                 Ok(ApplyOutcome::default())
             }
@@ -2391,21 +2376,25 @@ fn process_sync_playback(
         }
         return;
     }
-    let (current, upcoming, playing, position) = view(inner, now);
-    let after_playing = playing && !inner.entries.is_empty();
     if playback.kind == PlaybackKind::ChangeTrack {
         // The following LinkStatus carries the new queue; if this is the same
-        // track starting over (repeat one), handle it here like a seek.
+        // track starting over (repeat one), handle it here like a seek. The
+        // status still names the previous track here, so compare against the
+        // room's freshly updated current track, never `view`.
         let Some(entry) = inner.entries.first() else {
             return;
         };
-        let same = current
+        let same = inner
+            .room
+            .current_track
             .as_ref()
             .is_some_and(|track| Some(track.id.as_str()) == entry.video_id.as_deref());
         if !same {
             return;
         }
     }
+    let (current, upcoming, playing, position) = view(inner, now);
+    let after_playing = playing && !inner.entries.is_empty();
     let Some(baseline) = inner.baseline.clone() else {
         inner.rebase(now);
         return;
@@ -2616,6 +2605,86 @@ mod tests {
         assert_eq!(entries[1].video_id.as_deref(), Some("ddddddddddd"));
         assert_ne!(entries[1].entry_id, before[0]);
         inner.entries = entries;
+    }
+
+    #[tokio::test]
+    async fn a_local_track_change_reports_one_advance() {
+        let inner = Arc::new(Mutex::new(Inner::new()));
+        {
+            let mut guard = inner.lock().await;
+            guard.status = Some(LinkStatus {
+                items: vec![
+                    wire_item(track("aaaaaaaaaaa", "A")),
+                    wire_item(track("bbbbbbbbbbb", "B")),
+                    wire_item(track("ccccccccccc", "C")),
+                ],
+                offset: 0,
+                current: 1,
+                shuffle: false,
+                dynamic: false,
+                repeat: "off".to_owned(),
+                source: None,
+                autoplay: Some(false),
+            });
+            guard.room.is_playing = true;
+            guard.room.position_ms = 5000;
+            guard.anchor = Instant::now();
+            guard.rebase(Instant::now());
+        }
+        let next_entry = inner.lock().await.entries[1].entry_id.clone();
+        let (tx, mut rx) = broadcast::channel(16);
+        let (out_tx, _out_rx) = mpsc::unbounded_channel();
+        let closed = AtomicBool::new(false);
+
+        // The desktop switches to C the way Limusic does: ChangeTrack first,
+        // then the new queue status. The status still mentions B at this point.
+        let change = json!({
+            "type": "sync_playback",
+            "kind": "change_track",
+            "position_ms": 0,
+            "track": track("ccccccccccc", "C"),
+            "queue": [],
+            "playing": true
+        });
+        handle_incoming(&change, &inner, &tx, &out_tx, "attune", &closed).await;
+        assert!(
+            rx.try_recv().is_err(),
+            "no operation before the new queue arrives"
+        );
+
+        let status = json!({
+            "type": "link_status",
+            "status": {
+                "items": [
+                    { "id": "aaaaaaaaaaa", "title": "A", "artist": "Artist", "duration_ms": 180000 },
+                    { "id": "bbbbbbbbbbb", "title": "B", "artist": "Artist", "duration_ms": 180000 },
+                    { "id": "ccccccccccc", "title": "C", "artist": "Artist", "duration_ms": 180000 }
+                ],
+                "offset": 0,
+                "current": 2,
+                "shuffle": false,
+                "repeat": "off",
+                "autoplay": false
+            }
+        });
+        handle_incoming(&status, &inner, &tx, &out_tx, "attune", &closed).await;
+
+        let mut operations = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let BridgeEvent::Operation(operation) = event {
+                operations.push(operation);
+            }
+        }
+        assert_eq!(
+            operations.len(),
+            1,
+            "expected exactly one operation: {operations:?}"
+        );
+        assert!(matches!(
+            &operations[0],
+            SessionOperation::PlaybackAdvance { target_entry_id, .. }
+                if target_entry_id == &next_entry
+        ));
     }
 
     #[test]
