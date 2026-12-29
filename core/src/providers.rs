@@ -89,7 +89,7 @@ pub fn deezer() -> Result<ProviderConfig> {
         page_url: "https://www.deezer.com/".to_owned(),
         debugging_port: DEEZER_CDP_PORT,
         bridge_script: with_matcher(include_str!("adapters/deezer.js")),
-        before_reload: None,
+        before_reload: Some(include_str!("adapters/deezer_before_reload.js")),
         awake_in_background: true,
         browser: None,
     })

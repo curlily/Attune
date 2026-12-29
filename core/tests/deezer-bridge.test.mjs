@@ -5,6 +5,7 @@ import vm from "node:vm";
 import test from "node:test";
 
 const adapterPath = new URL("../src/adapters/deezer.js", import.meta.url);
+const beforeReloadPath = new URL("../src/adapters/deezer_before_reload.js", import.meta.url);
 const matcherPath = new URL("../src/adapters/matcher.js", import.meta.url);
 
 // Songs the mock Deezer knows, by a short key. `readable: false` can't be
@@ -136,6 +137,9 @@ function createDeezer() {
         // The audio element's own, which can differ from the listed one.
         getDuration: () => page.audioSeconds ?? Number(list[index]?.data.DURATION ?? 0),
         getPlayerType: () => type,
+        setPlayerType(value) {
+            type = value;
+        },
         isPlaying: () => dz.playing,
         isPaused: () => dz.paused,
         isMuted: () => dz.muted,
@@ -215,12 +219,19 @@ function createDeezer() {
             return true;
         },
 
-        setTrackList({ data, context, insertIndex, offset = 0 }, add) {
-            assert.ok(add, "the adapter only ever inserts with this");
+        setTrackList({ data, context, insertIndex, index: at = 0, autoplay, offset = 0 }, add) {
+            if (!add) {
+                list = data.filter(takes).map(song => makeItem(song, context));
+                index = at;
+                dz.muted = false;
+                queueChanged("set");
+                dz._play(autoplay, false);
+                return;
+            }
             const added = data.filter(takes).map(song => makeItem(song, context));
-            const at = insertIndex ?? list.length;
-            list.splice(at, 0, ...added);
-            if (at <= index) index += added.length;
+            const place = insertIndex ?? list.length;
+            list.splice(place, 0, ...added);
+            if (place <= index) index += added.length;
             dz.position = offset;
             queueChanged("addToQueue");
         },
@@ -391,6 +402,22 @@ function createDeezer() {
     return Object.assign(page, {
         dz,
         bus,
+        sessionStorage: {
+            values: new Map(),
+            getItem: key => page.sessionStorage.values.get(key) ?? null,
+            setItem: (key, value) => void page.sessionStorage.values.set(key, String(value)),
+            removeItem: key => void page.sessionStorage.values.delete(key),
+        },
+        /** Deezer after a reload: its default list, nothing loaded. */
+        async reload(beforeReload) {
+            await vm.runInNewContext(beforeReload, { window: { dzPlayer: dz }, sessionStorage: page.sessionStorage, setTimeout });
+            assert.equal(dz.playing, false, "Deezer would ask before leaving a page that plays");
+            type = "mod";
+            loadToken += 1;
+            Object.assign(dz, { repeat: 0, shuffle: false, muted: false, paused: false, position: 0 });
+            start(["hotel", "c"], 0, { ID: "1", TYPE: "player_default_playlist", CONTEXT_ID: "" });
+            await sleep(10);
+        },
         state,
         fetch,
         webpackJsonpDeezer,
@@ -471,7 +498,7 @@ async function loadAdapter(setup, { pageSetTimeout = setTimeout, frame, protocol
     const events = [];
     let randomId = 0;
     const context = vm.createContext({
-        window: { webpackJsonpDeezer: page.webpackJsonpDeezer, dzPlayer: page.dz, location: { protocol } },
+        window: { webpackJsonpDeezer: page.webpackJsonpDeezer, dzPlayer: page.dz, location: { protocol }, sessionStorage: page.sessionStorage },
         performance: { now: () => Date.now() * clockSpeed },
         crypto: { randomUUID: () => `generated-${++randomId}` },
         fetch: page.fetch,
@@ -552,6 +579,40 @@ test("Deezer adapter", { concurrency: 8 }, async suite => {
             const outcome = await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: false });
             assert.deepEqual([...outcome.unavailableEntryIds], []);
             assert.equal(bridge.getState().playback.isPlaying, false);
+        }),
+
+        it("puts the queue back after Attune's reload, playing on", async ({ bridge, page, events }) => {
+            assert.deepEqual(page.songIds(), [1, 2, 3, 1]);
+            assert.equal(page.currentId(), 2);
+            const state = bridge.getState();
+            assert.deepEqual(Array.from(state.queue, item => item.track.title), ["Song B", "Song C", "Song A"]);
+            assert.equal(state.playback.isPlaying, true);
+            near(page.audioMs(), 61_000, 1_500);
+            assert.deepEqual([page.dz.repeat, page.dz.shuffle, page.dz.muted], [1, true, true]);
+            assert.equal(page.sessionStorage.values.size, 0);
+            await settle();
+            assert.deepEqual(operations(events), []);
+        }, {
+            setup: async page => {
+                await page.userPlays("a", "b", "c", "a");
+                await sleep(30);
+                await page.dz.playTrackAtIndex(1, true);
+                await sleep(30);
+                page.userSeeks(60_000);
+                Object.assign(page.dz, { repeat: 1, shuffle: true, muted: true });
+                await page.reload(await readFile(beforeReloadPath, "utf8"));
+            },
+        }),
+
+        it("leaves an old saved queue alone", async ({ page }) => {
+            assert.deepEqual(page.songIds(), [4, 3]);
+            assert.equal(page.sessionStorage.values.size, 0);
+        }, {
+            setup: async page => {
+                await page.reload(await readFile(beforeReloadPath, "utf8"));
+                const { values } = page.sessionStorage;
+                for (const [key, value] of values) values.set(key, JSON.stringify({ ...JSON.parse(value), at: Date.now() - 120_000 }));
+            },
         }),
 
         it("shares every credited artist and the version", async ({ bridge, page }) => {

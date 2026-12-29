@@ -7,8 +7,7 @@
  *
  * Written from the code of Deezer's web player (2026-12-29, desktop 8.0.10).
  * Finding the internals was tried in the real app, and loading, queue edits,
- * skips and seeks on its website, both signed out (30 seconds a song); a
- * signed-in account was not yet. The internals used:
+ * skips, seeks and song ends in the signed-in app. The internals used:
  *   - `window.dzPlayer`: the queue and playback,
  *   - the event bus (`subscribe`, names under `player`),
  *   - the API client (`callAsync`),
@@ -75,6 +74,9 @@
     const RECENT_EVENT_LIMIT = 200;
     const STATION_SONGS = 10;
     const DETAILS_BATCH = 50;
+    // The queue from before Attune's reload, and how long it is good for.
+    const SAVED_QUEUE_KEY = "__ATTUNE_DZ_QUEUE__";
+    const SAVED_QUEUE_MAX_AGE_MS = 60_000;
     const REPEAT_OFF = 0;
     const PUBLIC_API = "https://api.deezer.com";
     // Where Deezer thinks a song was started. One of its own names, whose
@@ -1289,6 +1291,48 @@
         }
     }
 
+    /**
+     * Put back what was in the queue before the reload Attune attached with
+     * (see deezer_before_reload.js), playing on if it played.
+     */
+    async function restoreQueue() {
+        const text = window.sessionStorage?.getItem(SAVED_QUEUE_KEY);
+        if (!text) return;
+        window.sessionStorage.removeItem(SAVED_QUEUE_KEY);
+        const saved = JSON.parse(text);
+        // The user was quicker, or it is from another time.
+        if (Date.now() - saved.at > SAVED_QUEUE_MAX_AGE_MS || isPlaying() || inAd()) return;
+
+        player.setPlayerType(saved.type);
+        player.setTrackList({
+            data: saved.items.map(item => item.data),
+            context: queueContext(),
+            index: saved.index,
+            autoplay: false,
+            sync: false,
+            caller: "player",
+            notify: false,
+        }, false, false);
+        if (saved.listType) player.setTrackListType?.(saved.listType);
+        const list = items();
+        if (list.length === saved.items.length) {
+            // Where each song came from, and its place for reordering.
+            list.forEach((item, index) => { item.context = { ...saved.items[index].context }; });
+        }
+        const current = list[saved.index];
+        if (saved.type !== "radio") {
+            if (saved.repeat !== Number(player.repeat)) setRepeat(saved.repeat);
+            if (saved.shuffle && !player.shuffle) {
+                const order = list.map(queueIndexOf);
+                setShuffle(true);
+                if (!order.includes(null)) player.orderTracksByQueueIndex(order);
+            }
+        }
+        if (saved.muted && !player.isMuted()) player.control.mute(true);
+        if (!current || (!saved.isPlaying && !saved.positionMs)) return;
+        await startItem(current, { isPlaying: saved.isPlaying, positionMs: saved.positionMs }, Date.now());
+    }
+
     // ---------------------------------------------------------------------
     // Neutral state and session settings
     // ---------------------------------------------------------------------
@@ -1708,6 +1752,10 @@
         // would have both share every change, under different IDs.
         if (disposed) return;
         subscribe();
+        await asRemoteChange(restoreQueue).catch(error => {
+            console.warn("[Attune] Deezer's queue could not be put back", error);
+        });
+        if (disposed) return;
         bridge.ready = true;
         sendEvent("Ready");
         console.info("[Attune] Deezer adapter ready");
