@@ -35,6 +35,10 @@ export const PROVIDER_COLORS: Record<string, Record<Mode, ProviderColors>> = {
     dark: { accent: "#ff8552", strong: "#ff5500", onAccent: "#2a1000" },
     light: { accent: "#c43d00", strong: "#ff5500", onAccent: "#2a1000" },
   },
+  deezer: {
+    dark: { accent: "#c07dff", strong: "#a238ff", onAccent: "#ffffff" },
+    light: { accent: "#8a1fe0", strong: "#a238ff", onAccent: "#ffffff" },
+  },
 };
 
 /** Accepts the Rust ID ("YoutubeMusic") or the participant label ("youtube-music"). */

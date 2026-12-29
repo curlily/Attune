@@ -28,6 +28,7 @@
   const DOWNLOAD: Partial<Record<ProviderId, string>> = {
     Tidal: "https://tidal.com/download",
     Spotify: "https://www.spotify.com/download/windows/",
+    Deezer: "https://www.deezer.com/download",
   };
 
   function describe(provider: ProviderAvailability): { state: string; note?: string; action?: string } {

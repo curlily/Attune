@@ -12,6 +12,7 @@ const SPOTIFY_CDP_PORT: u16 = 9223;
 const YOUTUBE_MUSIC_CDP_PORT: u16 = 9224;
 const APPLE_MUSIC_CDP_PORT: u16 = 9225;
 const SOUNDCLOUD_CDP_PORT: u16 = 9226;
+const DEEZER_CDP_PORT: u16 = 9227;
 
 /// The browser profiles' folders in Attune's own, before the browser's suffix.
 const YOUTUBE_MUSIC_PROFILE: &str = "YouTubeMusicProfile";
@@ -70,6 +71,26 @@ pub fn tidal() -> Result<ProviderConfig> {
         // TIDAL lifts the limit itself while it plays. Ending the emulation
         // cancels that (seen live), so detaching mid-song would slow it down.
         awake_in_background: false,
+        browser: None,
+    })
+}
+
+/// Deezer's desktop app is an Electron window around www.deezer.com.
+pub fn deezer() -> Result<ProviderConfig> {
+    Ok(ProviderConfig {
+        id: ProviderId::Deezer,
+        display_name: "Deezer".to_owned(),
+        executable_path: env_dir("LOCALAPPDATA")?
+            .join("Programs")
+            .join("deezer-desktop")
+            .join("Deezer.exe"),
+        // With the scheme: signed out, the app shows a login page from its
+        // own files, whose address has the site's in it (encoded).
+        page_url: "https://www.deezer.com/".to_owned(),
+        debugging_port: DEEZER_CDP_PORT,
+        bridge_script: with_matcher(include_str!("adapters/deezer.js")),
+        before_reload: None,
+        awake_in_background: true,
         browser: None,
     })
 }

@@ -101,7 +101,8 @@ pub enum ClientMessage {
 #[serde(rename_all = "camelCase")]
 pub struct FoundTrack {
     pub entry_id: String,
-    /// `Tidal`, `Spotify`, `YoutubeMusic`, `AppleMusic` or `SoundCloud`.
+    /// `Tidal`, `Spotify`, `YoutubeMusic`, `AppleMusic`, `SoundCloud`
+    /// or `Deezer`.
     pub provider: String,
     pub provider_track_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -45,6 +45,7 @@ pub async fn detect_providers() -> Result<Vec<ProviderAvailability>> {
         providers::youtube_music()?,
         providers::apple_music()?,
         providers::soundcloud()?,
+        providers::deezer()?,
     ];
     // All at once: each may wait on a debug port.
     Ok(futures_util::future::join_all(configs.iter().map(|config| detect(&system, config))).await)
@@ -134,6 +135,7 @@ pub fn provider_config(id: ProviderId) -> Result<ProviderConfig> {
         ProviderId::YoutubeMusic => providers::youtube_music(),
         ProviderId::AppleMusic => providers::apple_music(),
         ProviderId::SoundCloud => providers::soundcloud(),
+        ProviderId::Deezer => providers::deezer(),
     }
 }
 

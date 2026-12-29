@@ -29,6 +29,12 @@ test("YouTube Music and Apple Music covers take the size in the URL", () => {
   );
 });
 
+test("Deezer covers take the size in the URL", () => {
+  const url = "https://cdn-images.dzcdn.net/images/cover/5718f7c81c27e0b2417e2a4c45224f8a/500x500-000000-80-0-0.jpg";
+  assert.equal(coverAt(url, 920), url.replace("500x500", "920x920"));
+  assert.equal(coverAt(url, 5000), url.replace("500x500", "1900x1900"));
+});
+
 test("other URLs are left as they are", () => {
   assert.equal(coverAt("data:image/png;base64,AAAA", 900), "data:image/png;base64,AAAA");
 });

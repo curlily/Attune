@@ -36,5 +36,10 @@ export function coverAt(url: string, px: number): string {
     const pick = SOUNDCLOUD_SIZES.find((side) => side >= size) ?? SOUNDCLOUD_SIZES.at(-1)!;
     return url.replace(/-(?:large|t\d+x\d+)\.(jpg|png)$/, `-t${pick}x${pick}.$1`);
   }
+  // Deezer: ".../cover/<id>/500x500-000000-80-0-0.jpg", any size up to 1900.
+  if (/^https:\/\/[^/]*\.dzcdn\.net\/images\//.test(url)) {
+    const side = Math.min(size, 1900);
+    return url.replace(/\/\d+x\d+(-[^/]*\.(?:jpg|png))$/, `/${side}x${side}$1`);
+  }
   return url;
 }
