@@ -23,10 +23,7 @@ use chromiumoxide::cdp::{
         EventConsoleApiCalled, EventExceptionThrown, StackTrace,
     },
 };
-use chromiumoxide::{
-    Browser, Page,
-    cdp::browser_protocol::target::{SetAutoAttachParams, TargetInfo},
-};
+use chromiumoxide::{Browser, Page, cdp::browser_protocol::target::SetAutoAttachParams};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -318,7 +315,7 @@ impl BridgeController {
             cdp_port = self.config.debugging_port,
             "Connecting to provider renderer over CDP"
         );
-        let (mut browser, mut handler) = Browser::connect(&cdp_url)
+        let (browser, mut handler) = Browser::connect(&cdp_url)
             .await
             .map_err(cdp("connect to the provider browser"))?;
 
@@ -336,28 +333,7 @@ impl BridgeController {
             error!("Chromiumoxide handler stream ended");
         });
 
-        let targets = match browser.fetch_targets().await {
-            Ok(targets) => targets,
-            Err(error) => {
-                handler_task.abort();
-                return Err(cdp("list browser targets")(error));
-            }
-        };
-
-        let target = match targets
-            .into_iter()
-            .find(|target| target.r#type == "page" && target.url.contains(&self.config.page_url))
-        {
-            Some(target) => target,
-            None => {
-                handler_task.abort();
-                return Err(Error::TargetNotFound {
-                    url: self.config.page_url.clone(),
-                });
-            }
-        };
-
-        let page = match self.find_page(&browser, &target).await {
+        let page = match self.find_page(&browser).await {
             Ok(page) => page,
             Err(error) => {
                 handler_task.abort();
@@ -373,19 +349,33 @@ impl BridgeController {
         Ok(())
     }
 
-    async fn find_page(&self, browser: &Browser, target: &TargetInfo) -> Result<Page> {
+    /// The provider's page, once Chromiumoxide has attached to it.
+    ///
+    /// The id comes from the debug port's list. `Browser::fetch_targets`
+    /// attaches to every target again, in the old way whose session takes no
+    /// commands, and that session can replace the page's working one: then
+    /// every command fails or hangs. Seen live (2026-12-30) with a YouTube
+    /// Music window whose advertisements had left a dozen frames behind.
+    async fn find_page(&self, browser: &Browser) -> Result<Page> {
         const ATTEMPTS: u32 = 20;
+
+        let target_id = cdp_targets(self.config.debugging_port)
+            .await?
+            .and_then(|targets| page_id(&targets, &self.config.page_url))
+            .ok_or_else(|| Error::TargetNotFound {
+                url: self.config.page_url.clone(),
+            })?;
 
         // Try to get the page a few times with delays, because Chromiumoxide can be slow
         let mut attempt = 1;
         loop {
-            match browser.get_page(target.target_id.clone()).await {
+            match browser.get_page(target_id.clone().into()).await {
                 Ok(page) => return Ok(page),
                 Err(error) if attempt >= ATTEMPTS => {
                     return Err(cdp("attach to the provider page target")(error));
                 }
                 Err(_) => {
-                    debug!(attempt, target_id = ?target.target_id, "Page not ready yet");
+                    debug!(attempt, target_id, "Page not ready yet");
                     attempt += 1;
                     sleep(Duration::from_millis(100)).await;
                 }
@@ -1202,12 +1192,19 @@ pub(crate) async fn music_client_running(debugging_port: u16, page_url: &str) ->
 
 /// Whether one of the targets is a page whose address contains `page_url`.
 fn has_page(targets: &[Value], page_url: &str) -> bool {
-    targets.iter().any(|target| {
+    page_id(targets, page_url).is_some()
+}
+
+/// The id of the first page whose address contains `page_url`.
+fn page_id(targets: &[Value], page_url: &str) -> Option<String> {
+    targets.iter().find(|target| {
         target["type"] == "page"
             && target["url"]
                 .as_str()
                 .is_some_and(|url| url.contains(page_url))
-    })
+    })?["id"]
+        .as_str()
+        .map(str::to_owned)
 }
 
 /// What the debug port lists (pages, workers, ...), or `None` when nothing
@@ -1390,6 +1387,137 @@ mod tests {
             .unwrap();
         assert!(closed.load(Ordering::Relaxed));
         assert!(matches!(received.try_recv(), Ok(BridgeEvent::Closed)));
+    }
+
+    /// A stand-in browser with one page, answering as Edge did (2026-12-30):
+    /// the session of an attach without `flatten` takes no commands. Returns
+    /// its port and, for each attach, whether it was flattened.
+    async fn fake_browser(page_url: &'static str) -> (u16, Arc<std::sync::Mutex<Vec<bool>>>) {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let attaches = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = attaches.clone();
+        let info = json!({
+            "targetId": "page", "type": "page", "title": "", "url": page_url,
+            "attached": false, "canAccessOpener": false,
+        });
+
+        let devtools = move |mut request: Value| -> Vec<Value> {
+            let method = request["method"].as_str().unwrap_or_default().to_owned();
+            let session = request["sessionId"].take();
+            let mut events = Vec::new();
+            let mut answer = json!({ "id": request["id"], "result": {} });
+            if session == "unflattened" {
+                answer = json!({
+                    "id": request["id"],
+                    "error": { "code": -32001, "message": "Session with given id not found." },
+                });
+            } else if !session.is_null() {
+                answer["sessionId"] = session;
+            }
+            match method.as_str() {
+                "Target.setDiscoverTargets" => events.push(json!({
+                    "method": "Target.targetCreated", "params": { "targetInfo": info },
+                })),
+                "Target.getTargets" => answer["result"] = json!({ "targetInfos": [info] }),
+                "Target.attachToTarget" => {
+                    let flatten = request["params"]["flatten"] == true;
+                    seen.lock().unwrap().push(flatten);
+                    let session = if flatten { "flattened" } else { "unflattened" };
+                    events.push(json!({
+                        "method": "Target.attachedToTarget",
+                        "params": {
+                            "sessionId": session, "targetInfo": info, "waitingForDebugger": false,
+                        },
+                    }));
+                    answer["result"] = json!({ "sessionId": session });
+                }
+                "Page.getFrameTree" if answer["error"].is_null() => {
+                    answer["result"] = json!({ "frameTree": { "frame": {
+                        "id": "page", "loaderId": "1", "url": page_url, "domainAndRegistry": "",
+                        "securityOrigin": page_url, "mimeType": "text/html",
+                        "secureContextType": "Secure",
+                        "crossOriginIsolatedContextType": "NotIsolated", "gatedAPIFeatures": [],
+                    } } });
+                }
+                _ => {}
+            }
+            events.push(answer);
+            events
+        };
+
+        tokio::spawn(async move {
+            while let Ok((mut socket, _)) = listener.accept().await {
+                let mut start = [0u8; 1024];
+                let read = socket.peek(&mut start).await.unwrap();
+                let start = String::from_utf8_lossy(&start[..read]).to_lowercase();
+                if start.contains("upgrade: websocket") {
+                    let devtools = devtools.clone();
+                    tokio::spawn(async move {
+                        let mut socket = tokio_tungstenite::accept_async(socket).await.unwrap();
+                        while let Some(Ok(Message::Text(text))) = socket.next().await {
+                            for message in devtools(serde_json::from_str(&text).unwrap()) {
+                                let _ = socket.send(Message::text(message.to_string())).await;
+                            }
+                        }
+                    });
+                    continue;
+                }
+                let body = if start.starts_with("get /json/version") {
+                    json!({
+                        "Browser": "Edg/1", "Protocol-Version": "1.3", "User-Agent": "",
+                        "V8-Version": "1", "WebKit-Version": "1",
+                        "webSocketDebuggerUrl": format!("ws://127.0.0.1:{port}/devtools"),
+                    })
+                } else {
+                    json!([
+                        { "id": "frame", "type": "iframe", "url": page_url },
+                        { "id": "page", "type": "page", "url": page_url },
+                    ])
+                }
+                .to_string();
+                let _ = socket.read(&mut [0u8; 1024]).await;
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            }
+        });
+        (port, attaches)
+    }
+
+    #[tokio::test]
+    async fn the_page_is_attached_to_once_in_a_session_that_takes_commands() {
+        // Attached to twice, a page with many frames got the wrong session
+        // in about half the tries (measured, 136 of 300).
+        let (port, attaches) = fake_browser("https://music.apple.com/us/new").await;
+        let mut controller = BridgeController {
+            config: browser_config(port),
+            browser: None,
+            page: None,
+            event_tx: broadcast::channel(4).0,
+            handler_task: None,
+            event_task: None,
+            closed: Arc::new(AtomicBool::new(false)),
+            watch_task: None,
+        };
+        let enabled = timeout(Duration::from_secs(10), async {
+            controller.connect_cdp().await?;
+            controller
+                .page()?
+                .execute(PageEnableParams::default())
+                .await
+                .map_err(cdp("enable the Page domain"))
+        })
+        .await
+        .expect("it doesn't hang");
+        assert!(enabled.is_ok(), "{:?}", enabled.err());
+        assert_eq!(*attaches.lock().unwrap(), [true]);
     }
 
     fn targets(list: Value) -> Arc<std::sync::Mutex<String>> {
