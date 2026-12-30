@@ -113,6 +113,14 @@ function createStore() {
         activePlayer: {
             position: 0, // seconds
             prefetched: false,
+            // Set by a test: a seek on a track that never started waits for
+            // it to play (verified live, 2026-12-30).
+            seeksWaitForStart: false,
+            waitingSeeks: [],
+            // ... and TIDAL may start the track over without it.
+            losesWaitingSeeks: false,
+            // Set by a test: TIDAL shows the song at once and loads nothing.
+            hasItAlready: false,
             getPosition() {
                 const controls = state.playbackControls;
                 return controls.playbackState === "PLAYING" ? livePosition(controls) : this.position;
@@ -132,6 +140,10 @@ function createStore() {
         player.position = 0;
         player.prefetched = true;
         state.playbackControls.mediaProduct = { productId, referenceId };
+        if (player.hasItAlready) {
+            Object.assign(state.playbackControls, { prefilled: false, playbackState: "NOT_PLAYING", latestCurrentTime: 0 });
+            return;
+        }
         state.playbackControls.prefilled = true;
         loadTimers = [
             setTimeout(() => update(s => {
@@ -151,6 +163,8 @@ function createStore() {
     // PLAY on a prefetched track reloads it from the player's own position.
     function startPrefetched(controls) {
         player.prefetched = false;
+        const waited = player.waitingSeeks.splice(0).at(-1);
+        if (waited != null && !player.losesWaitingSeeks) player.position = waited;
         controls.latestCurrentTime = player.position;
         controls.latestCurrentTimeSyncTimestamp = Date.now();
         controls.playbackState = "PLAYING";
@@ -367,7 +381,8 @@ function createStore() {
             } else if (type === "playbackControls/SEEK") {
                 // Before the player has the new track a seek is lost.
                 if (!state.playbackControls.prefilled) {
-                    player.position = payload;
+                    if (player.seeksWaitForStart && player.prefetched) player.waitingSeeks.push(payload);
+                    else player.position = payload;
                     state.playbackControls.latestCurrentTime = payload;
                     state.playbackControls.latestCurrentTimeSyncTimestamp = Date.now();
                 }
@@ -411,7 +426,7 @@ function createStore() {
     return store;
 }
 
-async function loadAdapter({ store = createStore(), withOpenApi = true, localStorage, nativePlayer } = {}) {
+async function loadAdapter({ store = createStore(), withOpenApi = true, localStorage, nativePlayer, globals = {} } = {}) {
     const events = [];
     const context = { observerDisconnected: false };
     let randomId = 0;
@@ -451,6 +466,7 @@ async function loadAdapter({ store = createStore(), withOpenApi = true, localSto
         setTimeout,
         clearTimeout,
         console: { info() {}, log() {}, warn() {}, error() {} },
+        ...globals,
     });
     vmContext.window.__jamEvent = payload => events.push(JSON.parse(payload));
 
@@ -1256,6 +1272,138 @@ test("Songs TIDAL has already stay behind a song while it starts", async () => {
     const [current, next] = session.queue;
     await bridge.applySnapshot({ ...session, queue: [next, current], currentEntryId: next.entryId });
     assert.equal(shortest, 2);
+});
+
+test("TIDAL takes a paused song whose player only seeks once it plays", async () => {
+    // Seen live (2026-12-30): each paused load took 10 s and left 90 seeks.
+    const store = createStore();
+    store.sdk.activePlayer.seeksWaitForStart = true;
+    const { bridge } = await loadAdapter({ store });
+    const startedAt = Date.now();
+    await bridge.applySnapshot({
+        queue: [{ entryId: "session-current", track: repeatedTrack }],
+        currentEntryId: "session-current",
+        playback: playback(false, 42_000),
+    });
+    assert.ok(Date.now() - startedAt < 4_000, `took ${Date.now() - startedAt} ms`);
+    assert.ok(store.sdk.activePlayer.waitingSeeks.length <= 2, `${store.sdk.activePlayer.waitingSeeks}`);
+    assert.equal(bridge.getState().playback.positionMs, 42_000);
+
+    await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: true });
+    const { isPlaying, positionMs } = bridge.getState().playback;
+    assert.equal(isPlaying, true);
+    assert.ok(Math.abs(positionMs - 42_000) < 2_000, `${positionMs}`);
+});
+
+// Seen live (2026-12-30): TIDAL started such a song at 0:00.
+async function pausedAt42() {
+    const store = createStore();
+    Object.assign(store.sdk.activePlayer, { seeksWaitForStart: true, losesWaitingSeeks: true });
+    const { bridge, events } = await loadAdapter({ store });
+    const session = sessionOfTwo();
+    await bridge.applySnapshot({ ...session, playback: playback(false, 42_000) });
+    await sleep(STORE_EVENT_SETTLE_MS + 300);
+    events.length = 0;
+    const position = () => {
+        const { isPlaying, positionMs, positionCapturedAtMs } = bridge.getState().playback;
+        return positionMs + (isPlaying ? Date.now() - positionCapturedAtMs : 0);
+    };
+    const press = type => store.dispatch({ type: `playbackControls/${type}` });
+    return { store, bridge, events, position, press };
+}
+
+test("Play pressed in TIDAL starts a song loaded paused where the session is", async () => {
+    const { events, position, press } = await pausedAt42();
+    press("PLAY");
+    await sleep(1_500);
+    assert.ok(Math.abs(position() - 43_500) < 1_500, `${position()}`);
+    assert.deepEqual(operations(events).map(event => event.data),
+        [{ type: "playback.setPlaying", isPlaying: true }], "one press, and no seek");
+});
+
+test("A pause right after that press in TIDAL is kept and shared", async () => {
+    const { bridge, events, press } = await pausedAt42();
+    press("PLAY");
+    await sleep(150);
+    press("PAUSE");
+    await sleep(1_500);
+    assert.equal(bridge.getState().playback.isPlaying, false);
+    assert.deepEqual(operations(events).map(event => event.data.isPlaying), [true, false]);
+});
+
+test("The session's pause right after that press in TIDAL wins", async () => {
+    const { bridge, events, press } = await pausedAt42();
+    press("PLAY");
+    await sleep(150);
+    await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: false });
+    await sleep(1_500);
+    assert.equal(bridge.getState().playback.isPlaying, false);
+    assert.equal(operations(events).length, 1);
+});
+
+test("A song TIDAL already had is at the session's position right after a paused load", async () => {
+    // Seen live (2026-12-30): 3:25 was read as 0.
+    const store = createStore();
+    const { bridge } = await loadAdapter({ store });
+    const session = sessionOfTwo();
+    await bridge.applySnapshot({ queue: session.queue.slice(1), currentEntryId: "session-third", playback: playback(false, 0) });
+    store.sdk.activePlayer.hasItAlready = true;
+    await bridge.applySnapshot({ ...session, queue: session.queue.slice(0, 1), playback: playback(false, 42_000) });
+    assert.equal(bridge.getState().playback.positionMs, 42_000);
+});
+
+// A hidden, paused page: its timers come a minute late, a worker's on time.
+// Like a browser's, they only work when called on the window.
+function hiddenPage({ Worker, lateMs = 60_000 }) {
+    const onWindow = timer => function (...args) {
+        if (this && !("window" in this)) throw new TypeError("Illegal invocation");
+        return timer(...args);
+    };
+    return {
+        setTimeout: onWindow((callback, ms) => setTimeout(callback, ms + lateMs).unref()),
+        clearTimeout: onWindow(clearTimeout),
+        Blob: class { constructor([source]) { this.source = source; } },
+        URL: { createObjectURL: blob => blob.source },
+        Worker,
+    };
+}
+
+test("TIDAL's waits keep time while its window is hidden and paused", async () => {
+    // Seen live (2026-12-30): a paused load took over 45 s.
+    let running = 0;
+    class Worker {
+        constructor(source) {
+            running += 1;
+            const scope = vm.createContext({
+                setTimeout,
+                clearTimeout,
+                postMessage: data => setImmediate(() => this.onmessage?.({ data })),
+            });
+            vm.runInContext(source, scope);
+            this.postMessage = data => setImmediate(() => scope.onmessage({ data }));
+        }
+        terminate() { running -= 1; }
+    }
+    const { bridge } = await loadAdapter({ globals: hiddenPage({ Worker }) });
+    const startedAt = Date.now();
+    const session = sessionOfTwo();
+    await bridge.applySnapshot({ ...session, playback: { ...session.playback, isPlaying: false } });
+    assert.ok(Date.now() - startedAt < 5_000);
+    assert.deepEqual(entryIds(bridge.getState()), ["session-current", "session-third"]);
+    assert.equal(running, 1);
+    await bridge.dispose();
+    assert.equal(running, 0);
+});
+
+test("TIDAL's waits end without a worker, or with one that never answers", async () => {
+    class Refused { constructor() { throw new Error("blocked by the page's policy"); } }
+    class Silent { postMessage() {} terminate() {} }
+    for (const Worker of [Refused, Silent]) {
+        const globals = hiddenPage({ Worker, lateMs: 0 });
+        const { bridge } = await loadAdapter({ globals });
+        await bridge.applySnapshot(sessionOfTwo());
+        assert.deepEqual(entryIds(bridge.getState()), ["session-current", "session-third"]);
+    }
 });
 
 test("Attune's own seek that TIDAL carries out late isn't shared as the user's", async () => {

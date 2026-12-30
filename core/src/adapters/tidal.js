@@ -28,6 +28,8 @@
     const TRACK_HOLD_STABLE_MS = 500;
     const TRACK_HOLD_PAUSED_STABLE_MS = 1_000;
     const TRACK_HOLD_RETRY_MS = 100;
+    // Longer than a loading track takes to undo a seek (about 230 ms).
+    const PAUSED_SEEK_RETRY_MS = 400;
     const PLAY_STATE_RETRY_MS = 1_000;
     const TRACK_HOLD_TOLERANCE_MS = 1_000;
     // Waiting for TIDAL's restore after attaching: done once its queue and play
@@ -51,6 +53,9 @@
     const OWN_AUTOPLAY_SLACK_MS = 8_000;
     const SOURCE_CONTEXT = { id: null, type: "UNKNOWN" };
 
+    // Used by every wait below, in place of the page's own.
+    const { setTimeout, clearTimeout, stopTimers } = backgroundTimers();
+
     // A page can be reloaded or the init script can be evaluated more than
     // once. Reuse a compatible installation instead of subscribing twice.
     const existingBridge = window[BRIDGE_KEY];
@@ -65,6 +70,74 @@
 
     if (typeof existingBridge?.dispose === "function") {
         await existingBridge.dispose();
+    }
+
+    /**
+     * Timers that keep time while TIDAL is hidden and paused.
+     *
+     * Verified live (2026-12-30): after some minutes of that a 25 ms timeout
+     * took up to 60 s in the page and 31 ms in a worker. The other apps' pages
+     * are kept awake from outside (`awake_in_background`), which TIDAL
+     * doesn't take well (see providers.rs).
+     *
+     * Each timer also runs in the page, and the first one counts: without a
+     * worker, or if it dies, waits are as slow as before but still end.
+     */
+    function backgroundTimers() {
+        const page = {
+            setTimeout: globalThis.setTimeout.bind(globalThis),
+            clearTimeout: globalThis.clearTimeout.bind(globalThis),
+        };
+        const waiting = new Map();
+        let lastId = 0;
+        let worker; // undefined: not tried yet; null: none
+
+        const startWorker = () => {
+            try {
+                const source = `const timers = new Map();
+                    onmessage = ({ data: { id, ms } }) => {
+                        clearTimeout(timers.get(id));
+                        timers.delete(id);
+                        if (ms == null) return;
+                        timers.set(id, setTimeout(() => { timers.delete(id); postMessage(id); }, ms));
+                    };`;
+                const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+                const started = new Worker(url);
+                started.onmessage = ({ data: id }) => fire(id);
+                return started;
+            } catch {
+                return null;
+            }
+        };
+        const fire = id => {
+            const timer = waiting.get(id);
+            if (!timer) return;
+            cancel(id);
+            timer.callback();
+        };
+        const cancel = id => {
+            const timer = waiting.get(id);
+            if (!timer) return;
+            waiting.delete(id);
+            page.clearTimeout(timer.pageTimer);
+            worker?.postMessage({ id });
+        };
+
+        return {
+            setTimeout(callback, ms = 0) {
+                if (worker === undefined) worker = startWorker();
+                const id = ++lastId;
+                waiting.set(id, { callback, pageTimer: page.setTimeout(() => fire(id), ms) });
+                worker?.postMessage({ id, ms });
+                return id;
+            },
+            clearTimeout: cancel,
+            // What still waits goes on in the page.
+            stopTimers() {
+                worker?.terminate();
+                worker = null;
+            },
+        };
     }
 
     /**
@@ -1308,10 +1381,11 @@
      *
      * `lost(state)`: the track is no longer TIDAL's current one; give up.
      * `reload()`: write the queue again when the player went elsewhere.
+     * `playAsked`: TIDAL has its PLAY already; a second would start it over.
      */
     async function startLoadedTrack(
         productId, playback, calledAt,
-        { lost = () => false, reload = null } = {},
+        { lost = () => false, reload = null, playAsked = false } = {},
     ) {
         // `positionMs` is valid at `positionCapturedAtMs` (local clock; the
         // runtime stamps snapshots so). Internal callers pass TIDAL's own
@@ -1340,8 +1414,22 @@
         const near = value => Math.abs(value - target()) <= TRACK_HOLD_TOLERANCE_MS;
         const playerHolds = state => near(actualPositionMs(state));
         const storeHolds = state => near(livePositionMs(getPlayback(state)));
-        const positionHolds = state => playerHolds(state) && storeHolds(state);
-        let commandedAt = null;
+        // Verified live (2026-12-30): on a track that never started, TIDAL's
+        // player keeps a seek until it plays, and says 0 until then. Asking
+        // again only piles up seeks (90 in 10 s). A seek undone by the load
+        // looks the same, so ask twice, then leave it: it is carried out when
+        // the track starts.
+        let seeks = 0;
+        let soughtAt = 0;
+        const seekToTarget = () => {
+            seeks += 1;
+            soughtAt = Date.now();
+            seek(target());
+        };
+        const saysZero = state => !wantPlaying && getPlayerPosition != null && actualPositionMs(state) === 0;
+        const seekWaits = state => seeks >= 2 && saysZero(state);
+        const positionHolds = state => (playerHolds(state) || seekWaits(state)) && storeHolds(state);
+        let commandedAt = playAsked ? Date.now() : null;
         let reloadedAt = 0;
 
         await holdUntil({
@@ -1364,7 +1452,7 @@
                 // First: seek, then play or pause (PLAY makes the player
                 // load the track for real, keeping the position: 170 ms).
                 if (commandedAt == null) {
-                    if (!positionHolds(state)) seek(target());
+                    if (!positionHolds(state)) seekToTarget();
                     setPlaying(wantPlaying);
                     commandedAt = Date.now();
                     return true;
@@ -1380,12 +1468,13 @@
                     commandedAt = Date.now();
                     return true;
                 }
-                if (!playerHolds(state)) {
-                    seek(target());
+                if (!playerHolds(state) && !seekWaits(state)) {
+                    if (saysZero(state) && Date.now() - soughtAt < PAUSED_SEEK_RETRY_MS) return false;
+                    seekToTarget();
                     return true;
                 }
                 if (!storeHolds(state)) {
-                    // The player is right: only tell the store (no seek).
+                    // The player is right, or will be: only tell the store.
                     dispatch("playbackControls/TIME_UPDATE", target() / 1000);
                     return true;
                 }
@@ -1397,6 +1486,66 @@
         if (!wantPlaying && store && loaded(store.getState()) && !storeHolds(store.getState())) {
             dispatch("playbackControls/TIME_UPDATE", target() / 1000);
         }
+        if (!store || !loaded(store.getState())) return;
+        // The position is Attune's from here on, not left over from the song
+        // before. Verified live (2026-12-30): 3:25 right after a load read as 0.
+        activeTrackStartedAt = null;
+        loadedPaused = wantPlaying ? null : { productId: String(productId), positionMs: target() };
+    }
+
+    // The song Attune loaded paused and that hasn't played since.
+    let loadedPaused = null;
+    // Counts the session's changes, to notice a new one.
+    let remoteChanges = 0;
+
+    /**
+     * Play pressed in TIDAL on a song Attune loaded paused: start it where
+     * the session is.
+     *
+     * Verified live (2026-12-30): TIDAL plays such a song from the player's
+     * position, which is 0 until it has played. Its store goes to 0 half a
+     * second after the press, with or without a seek waiting in the player.
+     */
+    function noteLocalStart(state) {
+        if (!loadedPaused) return;
+        const { productId } = loadedPaused;
+        if (String(state?.playbackControls?.mediaProduct?.productId) !== productId) {
+            loadedPaused = null;
+            return;
+        }
+        const playback = getPlayback(state);
+        if (!playback.isPlaying) {
+            loadedPaused.positionMs = playback.positionMs;
+            return;
+        }
+        const { positionMs } = loadedPaused;
+        loadedPaused = null;
+        if (applying > 0) return; // the session's own start
+        sendOperation({ type: "playback.setPlaying", isPlaying: true });
+        startWhereLoaded(productId, positionMs, state).catch(error => {
+            sendEvent("Error", `Could not start at the session's position: ${error.message}`);
+        });
+    }
+
+    async function startWhereLoaded(productId, positionMs, pressed) {
+        const change = remoteChanges;
+        const now = Date.now();
+        const stopped = state =>
+            String(state?.playbackControls?.mediaProduct?.productId) !== productId || !isPlaying(state.playbackControls);
+        await startLoadedTrack(
+            productId,
+            { isPlaying: true, positionMs, positionCapturedAtMs: now },
+            now,
+            { playAsked: true, lost: state => remoteChanges !== change || stopped(state) },
+        );
+        if (!store || remoteChanges !== change) return;
+        const state = store.getState();
+        rebaseLocalChanges();
+        if (!stopped(state)) return;
+        // Paused or skipped meanwhile: that is the user's, so share it.
+        previousStoreState = pressed;
+        suppressLocalChangesUntil = 0;
+        scheduleEmit(state);
     }
 
     /**
@@ -1409,8 +1558,7 @@
      */
     //
     // Checked on every store change, plus a timer for the stable period and
-    // retries (see `waitFor`: timers run once a second while TIDAL is hidden
-    // and silent, which is exactly while a track loads paused). `correct`
+    // retries (see `backgroundTimers`). `correct`
     // returns whether it dispatched anything; only then is the next
     // correction held back by TRACK_HOLD_RETRY_MS.
     function holdUntil({ timeoutMs, stableMs, matches, correct, abandoned = () => false }) {
@@ -1970,6 +2118,7 @@
             // On every change, before debouncing or suppression, so remote
             // track changes count too.
             noteActiveTrack(nextState);
+            noteLocalStart(nextState);
             scheduleEmit(nextState);
         });
     }
@@ -2160,6 +2309,7 @@
         store = null;
         openApi = null;
         getPlayerPosition = null;
+        loadedPaused = null;
         previousStoreState = null;
         pendingStoreState = null;
         entryIdByQueueUid.clear();
@@ -2168,6 +2318,7 @@
         sessionTracks.clear();
         isrcCandidates.clear();
         bridge.ready = false;
+        stopTimers();
 
         if (window[BRIDGE_KEY] === bridge) delete window[BRIDGE_KEY];
         if (window.bridge === bridge) delete window.bridge;
@@ -2177,6 +2328,7 @@
     function remoteChange(apply) {
         return async (...args) => {
             applying += 1;
+            remoteChanges += 1;
             try {
                 return await apply(...args);
             } finally {
