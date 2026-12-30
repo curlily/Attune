@@ -1612,6 +1612,48 @@ async fn a_provider_left_on_another_song_gets_the_sessions_back() {
 }
 
 #[tokio::test]
+async fn a_provider_that_plays_in_a_paused_session_is_paused() {
+    // Seen live (2026-12-30): play pressed in Spotify while a pause was
+    // still being applied there was lost, and it alone played on.
+    let s = session(&[]).await;
+    s.a_provider
+        .local(Op::PlaybackSetPlaying { is_playing: false });
+    eventually("B paused", || !s.b_provider.playing()).await;
+    s.b_provider.state.lock().unwrap().playback.is_playing = true;
+    eventually_within(Duration::from_secs(10), "B is paused again", || {
+        !s.b_provider.playing()
+    })
+    .await;
+    assert!(!s.a_provider.playing());
+    assert_eq!(s.b.status().sync, SyncState::Synced);
+}
+
+#[tokio::test]
+async fn a_provider_left_on_another_song_while_paused_gets_the_sessions_back() {
+    // Seen live (2026-12-30): a Next lost to someone's pause left Spotify,
+    // then Deezer, on the next song for as long as the session was paused.
+    let s = session(&[]).await;
+    s.a_provider
+        .local(Op::PlaybackSetPlaying { is_playing: false });
+    eventually("B paused", || !s.b_provider.playing()).await;
+    let limit = Duration::from_secs(15);
+    // Twice on the same song: each time it is put right.
+    for _ in 0..2 {
+        let mut elsewhere = music(&["s2", "s3"]);
+        elsewhere.playback.is_playing = false;
+        *s.b_provider.state.lock().unwrap() = elsewhere;
+        eventually_within(limit, "B has the session's songs", || {
+            s.b_provider.ids() == ["s1", "s2", "s3"]
+        })
+        .await;
+        assert!(!s.b_provider.playing());
+        // In step for a while.
+        tokio::time::sleep(Duration::from_secs(7)).await;
+    }
+    assert_eq!(s.b.status().sync, SyncState::Synced);
+}
+
+#[tokio::test]
 async fn moving_a_song_to_where_it_is_reaches_nobody() {
     let s = session(&[]).await;
     let code = s.a.credentials().code.clone();

@@ -222,7 +222,8 @@ function createYouTubeMusic() {
         getVideoData: () => ({ video_id: player.videoId }),
         playVideo() {
             calls.push("play");
-            setPlayer({ state: PLAYER.PLAYING });
+            if (state.player.adPlaying) store.dispatch({ type: "SET_IS_PLAYING", payload: true });
+            else setPlayer({ state: PLAYER.PLAYING });
         },
         pauseVideo() {
             calls.push("pause");
@@ -806,6 +807,37 @@ test("An advertisement is reported as an interruption, and changes wait for it",
     await settle();
     assert.deepEqual(interruptions(), [true, false]);
     assert.deepEqual(operations(events), []);
+}));
+
+test("An advertisement the session's pause stopped plays on, one the user paused doesn't", () => withAdapter(async ({ bridge, page }) => {
+    const adPlays = () => page.store.getState().player.isPlaying;
+    await loadSession(bridge);
+    await bridge.prepareForSession();
+    await settle();
+
+    // Seen live: the session pauses as an advertisement begins.
+    await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: false });
+    page.adBreak(true);
+    page.playerApi.pauseVideo();
+    await sleep(1_500);
+    assert.equal(adPlays(), true, "it can end");
+    page.adBreak(false);
+    await settle();
+
+    await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: true });
+    await sleep(1_500);
+    page.adBreak(true);
+    await settle();
+    page.playerApi.pauseVideo();
+    await sleep(2_500);
+    assert.equal(adPlays(), false, "the user's pause stays");
+
+    // A change that waits for it needs it to end.
+    const pending = bridge.applyOperation({ type: "playback.seek", entryId: "session-a", positionMs: 30_000 });
+    await sleep(1_500);
+    assert.equal(adPlays(), true);
+    page.adBreak(false);
+    await pending;
 }));
 
 test("Settling after attaching pauses the page, also behind an advertisement", () => withAdapter(async ({ bridge, page, events }) => {

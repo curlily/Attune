@@ -165,12 +165,13 @@ function createDeezer() {
                 return true;
             }
             const { data } = list[index];
-            fire("loading", true);
             if (audio.id === data.SNG_ID) {
-                // Already in the audio element: the offset is ignored.
+                // Already in the audio element: the offset is ignored, and
+                // there is no "loading".
                 if (autoplay) dz._resume();
                 return true;
             }
+            fire("loading", true);
             calls.push(`load:${data.SNG_ID}:${autoplay ? "play" : "paused"}`);
             const token = ++loadToken;
             loadingNow = true;
@@ -273,7 +274,7 @@ function createDeezer() {
         },
 
         control: {
-            canSeek: () => true,
+            canSeek: () => type !== "radio",
             async play() {
                 await null;
                 if (type === "ads") return;
@@ -301,7 +302,7 @@ function createDeezer() {
             /** A share of the length less one second, not a time. */
             seek(share) {
                 assert.ok(share >= 0 && share <= 1, `seek takes 0..1, got ${share}`);
-                if (!audio.id) return;
+                if (!audio.id || type === "radio") return;
                 const { running } = audio;
                 audio.running = false;
                 audio.seconds = share * Math.max(0, dz.getDuration() - 1);
@@ -433,6 +434,12 @@ function createDeezer() {
             start(keys, 0, { ID: "9", TYPE: "album_page", CONTEXT_ID: "" });
             await dz._play(true, false);
         },
+        /** The user starts a mix, such as Flow. */
+        async userStartsMix(...keys) {
+            type = "radio";
+            start(keys, 0, { ID: "4242", TYPE: "dynamic_page_user_radio", CONTEXT_ID: "" });
+            await dz._play(true, false);
+        },
         userQueuesNext: key => dz.setTrackList({ data: [songData(key)], context: { TYPE: "search_page" }, insertIndex: index + 1, offset: dz.position }, true),
         userRemoves: at => dz.removeTracks(at, 1),
         userSeeks: ms => dz.control.seek(ms / 1_000 / (dz.getDuration() - 1)),
@@ -444,11 +451,19 @@ function createDeezer() {
             fire("track_end");
             fire("finish");
             if (gapless) {
-                // The next song was loaded ahead and simply follows.
-                index += 1;
-                Object.assign(audio, { id: list[index].data.SNG_ID, seconds: 0 });
+                // The next song was loaded ahead and simply follows. The order
+                // as recorded live (2026-12-30): the old song is still the
+                // current one as it "loads" and the position goes to 0.
+                Object.assign(audio, { id: list[index + 1].data.SNG_ID, seconds: 0 });
                 runAudio(true);
                 dz.playing = true;
+                fire("loading", false);
+                reportPosition();
+                await sleep(15);
+                index += 1;
+                fire("position", 0);
+                fire("play");
+                fire("duration", dz.getDuration());
             } else if (index + 1 < list.length) {
                 index += 1;
                 await dz._play(true, false);
@@ -816,6 +831,17 @@ test("Deezer adapter", { concurrency: 8 }, async suite => {
             near(ops[1].positionMs, 90_000, 1_500);
         }),
 
+        it("follows a change just after a gapless one without waiting", async ({ bridge, page }) => {
+            // Seen live: up to 30 s, and every change after it waited too.
+            await loadSession(bridge, ["a", "b", "c"]);
+            await settle();
+            await page.songEnds({ gapless: true });
+            const startedAt = Date.now();
+            await bridge.applyOperation({ type: "playback.advance", targetEntryId: "session-b", positionMs: 10_000, isPlaying: true });
+            assert.ok(Date.now() - startedAt < 4_000, `took ${Date.now() - startedAt} ms`);
+            near(page.audioMs(), 10_000 + Date.now() - startedAt, 700);
+        }),
+
         it("follows a gapless change of song, and seeks in the new one at once", async ({ bridge, page, events }) => {
             await loadSession(bridge, ["a", "b", "c"], playback(true, 170_000));
             await settle();
@@ -963,6 +989,31 @@ test("Deezer adapter", { concurrency: 8 }, async suite => {
             assert.deepEqual([...tracks].map(track => track.providerTrackId), ["2", "3"]);
             assert.equal(page.currentId(), 100);
             assert.deepEqual([...(await bridge.recommend(ghost("x")))], []);
+            assert.deepEqual(operations(events), []);
+        }),
+
+        it("follows a seek during a mix, where Deezer refuses them", async ({ bridge, page, events }) => {
+            await bridge.prepareForSession();
+            await page.userStartsMix("a", "b", "c");
+            await settle();
+            const ids = bridge.getState().queue.map(({ entryId }) => entryId);
+            events.length = 0;
+
+            // Lining up after a pause isn't worth ending the mix for.
+            await bridge.applyOperation({ type: "playback.seek", entryId: ids[0], positionMs: page.audioMs() + 400 });
+            assert.equal(page.dz.getPlayerType(), "radio");
+
+            await bridge.applyOperation({ type: "playback.seek", entryId: ids[0], positionMs: 60_000 });
+            near(page.audioMs(), 60_000, 1_000);
+            assert.deepEqual(page.songIds(), [1, 2, 3]);
+            assert.deepEqual(bridge.getState().queue.map(({ entryId }) => entryId), ids);
+            assert.equal(page.dz.playing, true);
+
+            await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: false });
+            await bridge.applyOperation({ type: "playback.seek", entryId: ids[0], positionMs: 20_000 });
+            near(page.audioMs(), 20_000, 500);
+            assert.equal(page.dz.playing, false);
+            await settle();
             assert.deepEqual(operations(events), []);
         }),
 

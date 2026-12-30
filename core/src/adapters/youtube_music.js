@@ -36,6 +36,8 @@
     // A session change that arrives during an advertisement waits this
     // long for it to end (there can be two in a row).
     const AD_BREAK_TIMEOUT_MS = 120_000;
+    // A paused advertisement is started again at most this often.
+    const AD_PRESS_EVERY_MS = 1_000;
     // A loaded track is held at the session's state until it stayed there
     // this long; re-applied at most this often.
     const TRACK_HOLD_STABLE_MS = 500;
@@ -653,13 +655,51 @@
         return run;
     }
 
+    // When this adapter last pressed pause, until something plays after it.
+    let pausedAt = null;
+    let adPressedAt = 0;
+
+    function pressPause() {
+        pausedAt = Date.now();
+        playerApi.pauseVideo();
+    }
+
+    function pressPlay() {
+        pausedAt = null;
+        playerApi.playVideo();
+    }
+
+    /**
+     * Let an advertisement that stands still play on: it never ends
+     * otherwise. Seen live (2026-12-30): the session paused as one began,
+     * which paused the advertisement, and this client stayed out of the
+     * session until the user pressed play. One the user paused is left alone,
+     * unless a change waits for it (`needed`).
+     */
+    function keepAdGoing({ needed = false } = {}) {
+        const now = Date.now();
+        if (isAnythingPlaying()) {
+            // A pause takes a moment to show.
+            if (pausedAt != null && now - pausedAt > AD_PRESS_EVERY_MS) pausedAt = null;
+            return;
+        }
+        if (!isAdPlaying() || !(needed || (sessionSettings && pausedAt != null))) return;
+        if (now - adPressedAt < AD_PRESS_EVERY_MS) return;
+        adPressedAt = now;
+        playerApi.playVideo();
+    }
+
     /**
      * Wait for an advertisement to end. Nothing can be loaded or sought
      * meanwhile, and the track starts by itself afterwards.
      */
     async function adBreakOver() {
         if (!isAdPlaying()) return;
-        if (!await waitFor(() => !isAdPlaying(), AD_BREAK_TIMEOUT_MS)) {
+        const over = () => {
+            keepAdGoing({ needed: true });
+            return !isAdPlaying();
+        };
+        if (!await waitFor(over, AD_BREAK_TIMEOUT_MS)) {
             throw new Error("YouTube Music is still playing advertisements");
         }
         // The track takes a moment to start after the advertisement.
@@ -831,8 +871,8 @@
 
     async function setPlaying(isPlaying) {
         if (readPlaying() === Boolean(isPlaying) && !isBuffering()) return;
-        if (isPlaying) playerApi.playVideo();
-        else playerApi.pauseVideo();
+        if (isPlaying) pressPlay();
+        else pressPause();
         await waitFor(() => readPlaying() === Boolean(isPlaying) && !isBuffering(), 2_000);
     }
 
@@ -873,8 +913,8 @@
                     playerApi.seekTo(target() / 1000, true);
                 }
                 if (readPlaying() !== wantPlaying) {
-                    if (wantPlaying) playerApi.playVideo();
-                    else playerApi.pauseVideo();
+                    if (wantPlaying) pressPlay();
+                    else pressPause();
                 }
                 return true;
             },
@@ -992,7 +1032,7 @@
     }
 
     async function unload() {
-        playerApi.pauseVideo();
+        pressPause();
         dispatch("CLEAR");
         noteGeneration();
         await waitFor(() => !readPlaying(), 2_000);
@@ -1219,7 +1259,7 @@
                 stableMs: SETTLE_PAUSED_MS,
                 matches: () => !isAnythingPlaying(),
                 correct: () => {
-                    playerApi.pauseVideo();
+                    pressPause();
                     return true;
                 },
             });
@@ -1399,6 +1439,7 @@
      * tell the runtime, which steps out and rejoins afterwards.
      */
     function noteInterruption() {
+        keepAdGoing();
         const active = isAdPlaying();
         if (active === interrupted) return active;
         interrupted = active;
@@ -1711,7 +1752,7 @@
             holding = true;
             Promise.resolve().then(() => {
                 try {
-                    playerApi.pauseVideo();
+                    pressPause();
                 } catch {
                     // Paused or not, the song replaces it below.
                 }
@@ -1734,7 +1775,7 @@
                     swappedCurrent = true;
                 } else if (queue[0]?.key === current.key) {
                     // No song: the video plays after all.
-                    playerApi.playVideo();
+                    pressPlay();
                 }
             }
             if (rest.length) {

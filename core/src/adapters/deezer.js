@@ -543,8 +543,12 @@
             return;
         }
         const step = ms - clock.ms;
-        // Deezer loads the next song ahead: it can begin without a "loading".
-        if (step < 0 && ms < POSITION_STALE_MS && applying === 0 && isPlaying() && !isLoaded(currentItem())) onLoading();
+        // Deezer loads the next song ahead, and says "loading" and "position
+        // 0" while the last one is still current (recorded live, 2026-12-30).
+        // So a current song that plays on from its start is the loaded one.
+        // Missed, a seek tried to load it again, which Deezer ignores: up to
+        // 30 s of waiting.
+        if (step > 0 && ms < POSITION_STALE_MS && data && data === clock.data && isPlaying()) loadedId = songId(data);
         clock = { ms, raw: Number(seconds), at: now, moving: step > 0 && step < POSITION_STALE_MS, data };
     }
 
@@ -856,10 +860,15 @@
             throw new TypeError("positionMs must be a non-negative number");
         }
         const item = currentItem();
-        if (!item || adActive() || !canSeek()) return;
+        if (!item || adActive()) return;
         const calledAt = Date.now();
         const playing = isPlaying();
         const target = reachable(item, targetMs);
+        if (!canSeek()) {
+            // Not worth ending a mix for: lining up after a pause.
+            if (Math.abs(positionMs() - target) > SEEK_THRESHOLD_MS) await leaveMix(item, { isPlaying: playing, positionMs: target }, calledAt);
+            return;
+        }
         if (!isLoaded(item)) {
             // Nothing to seek in yet: load it there, as it was.
             await startItem(item, { isPlaying: playing, positionMs: target }, calledAt);
@@ -1000,6 +1009,17 @@
         tagItem(item, entryId);
         await startItem(item, playback ?? { isPlaying: true, positionMs: 0 }, calledAt);
         return true;
+    }
+
+    /**
+     * Deezer refuses seeks in a mix such as Flow (seen live, 2026-12-30: 64 s
+     * behind until the next song). So put its songs in the queue as a plain
+     * list, where a seek works. Deezer adds no more to it from then on.
+     */
+    async function leaveMix(item, playback, calledAt) {
+        if (playerType() !== "radio") return;
+        const rest = readQueue().slice(1).map(asWanted);
+        if (await replaceAndStart(item.data, entryIdOf(item), playback, calledAt)) writeUpcoming(rest);
     }
 
     const matchesId = (item, id) => songId(item?.data) === id || String(item?.data?.SNG_ID_ORIGIN ?? "") === id;

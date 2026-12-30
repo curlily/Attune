@@ -551,10 +551,12 @@ struct Drift {
     catch_ups: u32,
     last_catch_up: Option<Instant>,
     /// Readings in a row with the session's song paused here while the
-    /// session plays.
-    stopped_readings: u32,
+    /// session plays, or the other way round.
+    wrong_playing_readings: u32,
     /// Readings in a row with another song here than the session's.
     wrong_song_readings: u32,
+    /// Readings in a row with the session's song here.
+    right_song_readings: u32,
 }
 
 struct Worker<B> {
@@ -949,8 +951,11 @@ impl<B: ProviderBridge> Worker<B> {
     /// Compare the music app's position with the session's, show when it
     /// stays off, and catch up once the app plays on.
     async fn check_drift(&mut self) {
+        // Paused, the song is compared, and that nothing plays. Seen live (2026-12-30): someone
+        // paused just as this listener pressed Next. That Next came during a
+        // remote change and wasn't reported, so the app stayed on the next
+        // song, shown in sync, until the session played again.
         let in_step = self.sync == SyncState::Synced
-            && self.mirror.playback.is_playing
             && self.mirror.current_entry_id.is_some()
             // Apps move on to the next song at slightly different moments.
             && !self.song_is_ending();
@@ -962,17 +967,25 @@ impl<B: ProviderBridge> Worker<B> {
         };
         if local.current_entry_id != self.mirror.current_entry_id {
             // The provider's events usually report that.
-            self.drift.stopped_readings = 0;
+            self.drift.wrong_playing_readings = 0;
             self.set_drift(None).await;
             return self.resync_if_elsewhere().await;
         }
         self.drift.wrong_song_readings = 0;
-        if !local.playback.is_playing {
-            self.drift.stopped_readings += 1;
-            self.set_drift(None).await;
-            return self.restart_if_stopped().await;
+        self.drift.right_song_readings += 1;
+        if self.drift.right_song_readings >= WRONG_SONG_READINGS {
+            // Loading it again helped, so it may again.
+            self.reloaded_for = None;
         }
-        self.drift.stopped_readings = 0;
+        if local.playback.is_playing != self.mirror.playback.is_playing {
+            self.drift.wrong_playing_readings += 1;
+            self.set_drift(None).await;
+            return self.start_or_pause_with_session().await;
+        }
+        self.drift.wrong_playing_readings = 0;
+        if !self.mirror.playback.is_playing {
+            return self.set_drift(None).await;
+        }
         let local_now = now_ms();
         let here = state::position_at(&local, local_now);
         let session = state::position_at(&self.mirror, self.clock().server_time(local_now));
@@ -2048,8 +2061,12 @@ impl<B: ProviderBridge> Worker<B> {
     /// (2026-11-18): a hidden TIDAL loaded the next song for someone's
     /// Next, its start timed out without a word, and it stayed silent,
     /// shown in sync, until the song after.
-    async fn restart_if_stopped(&mut self) {
-        if self.drift.stopped_readings < DRIFT_READINGS {
+    ///
+    /// Or the session is paused and the provider plays: seen live
+    /// (2026-12-30) when someone pressed play again while a pause was still
+    /// being applied to Spotify, so the press wasn't reported.
+    async fn start_or_pause_with_session(&mut self) {
+        if self.drift.wrong_playing_readings < DRIFT_READINGS {
             return;
         }
         if self.drift.entry_id != self.mirror.current_entry_id {
@@ -2069,8 +2086,17 @@ impl<B: ProviderBridge> Worker<B> {
         }
         self.drift.catch_ups += 1;
         self.drift.last_catch_up = Some(Instant::now());
-        self.drift.stopped_readings = 0;
+        self.drift.wrong_playing_readings = 0;
         self.drift.last = None;
+        let is_playing = self.mirror.playback.is_playing;
+        let set_playing = SessionOperation::PlaybackSetPlaying { is_playing };
+        if !is_playing {
+            info!(session_id = %self.session_id, "The music app plays in a paused session; pausing it");
+            if let Err(error) = self.bridge.apply_operation(&set_playing).await {
+                debug!(%error, "Could not pause the music app");
+            }
+            return self.align_paused_position().await;
+        }
         info!(session_id = %self.session_id, "The music app stopped by itself; starting it again");
         let position_ms = state::position_at(&self.mirror, self.server_now());
         let started = async {
@@ -2080,9 +2106,7 @@ impl<B: ProviderBridge> Worker<B> {
                     position_ms,
                 })
                 .await?;
-            self.bridge
-                .apply_operation(&SessionOperation::PlaybackSetPlaying { is_playing: true })
-                .await
+            self.bridge.apply_operation(&set_playing).await
         };
         if let Err(error) = started.await {
             debug!(%error, "Could not start the music app again");
@@ -2093,6 +2117,7 @@ impl<B: ProviderBridge> Worker<B> {
     /// (2026-12-10): after a start that failed, TIDAL played songs of its
     /// own for minutes, shown in sync, until someone's Next failed.
     async fn resync_if_elsewhere(&mut self) {
+        self.drift.right_song_readings = 0;
         self.drift.wrong_song_readings += 1;
         if self.drift.wrong_song_readings < WRONG_SONG_READINGS {
             return;
