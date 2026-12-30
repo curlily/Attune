@@ -1750,7 +1750,12 @@ function hiddenPage({ Worker, lateMs = 60_000 }) {
         return timer(...args);
     };
     return {
-        setTimeout: onWindow((callback, ms) => setTimeout(callback, ms + lateMs).unref()),
+        setTimeout: onWindow((callback, ms) => {
+            const timer = setTimeout(callback, ms + lateMs);
+            // Late ones mustn't hold up the test run's end. Ones on time are
+            // waited for: Node 22 ends the run when only unref'd ones are left.
+            return lateMs ? timer.unref() : timer;
+        }),
         clearTimeout: onWindow(clearTimeout),
         Blob: class { constructor([source]) { this.source = source; } },
         URL: { createObjectURL: blob => blob.source },
