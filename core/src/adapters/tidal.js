@@ -21,6 +21,8 @@
     // sometimes loads it a second time on PLAY.
     const TRACK_START_TIMEOUT_MS = 10_000;
     const TRACK_START_POLL_MS = 25;
+    // How often a song that TIDAL replaced while it started is loaded again.
+    const RELOAD_ATTEMPTS = 3;
     // Holding a loaded track at the session's state: done once it matched
     // this long; re-applied at most this often; this close counts as a match.
     const TRACK_HOLD_STABLE_MS = 500;
@@ -1091,8 +1093,25 @@
         // Verified live (2026-12-10): after a start that failed ("No active
         // player"), TIDAL had a list of its own instead of the session's.
         const lost = state => !isCurrentElement(state, current);
-        writeQueue([current]);
-        if (playback) await startLoadedTrack(current.productId, playback, calledAt, lost);
+        const load = async results => {
+            writeQueue(results);
+            if (!playback) return;
+            await startLoadedTrack(current.productId, playback, calledAt, {
+                lost,
+                reload: () => writeQueue(results),
+            });
+            const state = store.getState();
+            if (!lost(state) && playsAnother(state, current.productId)) {
+                throw new Error("TIDAL's player stayed on another song");
+            }
+        };
+        // With the songs behind it that TIDAL has already. Verified live
+        // (2026-12-30): a song that ended while the queue was only the
+        // current one started TIDAL's radio (see `playsAnother`).
+        const loadedAlready = orderedEntries.slice(1)
+            .filter(entry => known.has(entry.entryId))
+            .map(entry => ({ entry, productId: known.get(entry.entryId) }));
+        await load([current, ...loadedAlready]);
         const started = store.getState();
 
         const upcoming = await lookups;
@@ -1102,9 +1121,14 @@
         const playable = found.filter(result => !missing.has(String(result.productId)));
         const unloadable = found.filter(result => missing.has(String(result.productId)));
         if (lost(started)) {
-            // Not the user's doing (the song was still starting): once more.
-            writeQueue([current, ...playable]);
-            if (playback) await startLoadedTrack(current.productId, playback, calledAt, lost);
+            // Not the user's doing (the song was still starting): again. More
+            // than once, as TIDAL's radio can come back when the session has
+            // no next song (repeat one on its last; verified live, 2026-12-30).
+            let attempts = 0;
+            do {
+                await load([current, ...playable]);
+                attempts += 1;
+            } while (attempts < RELOAD_ATTEMPTS && lost(store.getState()));
             if (lost(store.getState())) throw new Error("TIDAL plays something else instead of the session's song");
         } else if (lost(store.getState())) {
             // The user started something during the lookups, or TIDAL's
@@ -1117,6 +1141,21 @@
         return {
             unavailableEntryIds: [...failures, ...unloadable].map(failure => failure.entry.entryId),
         };
+    }
+
+    /**
+     * The player has another song than `productId`, and isn't loading.
+     *
+     * Verified live (2026-12-30): the song before ended while the queue was
+     * only the new one, so TIDAL's autoplay fetched its radio. The queue was
+     * written again, but the radio's first song reached the player after
+     * that: the queue had the session's song, the player the radio's, for as
+     * long as nobody touched it (2 of 14 restarts in a song's last second).
+     */
+    function playsAnother(state, productId) {
+        const controls = state?.playbackControls;
+        const playing = controls?.mediaProduct?.productId;
+        return playing != null && !controls.prefilled && String(playing) !== String(productId);
     }
 
     function isCurrentElement(state, result) {
@@ -1268,8 +1307,12 @@
      * doing.
      *
      * `lost(state)`: the track is no longer TIDAL's current one; give up.
+     * `reload()`: write the queue again when the player went elsewhere.
      */
-    async function startLoadedTrack(productId, playback, calledAt, lost = () => false) {
+    async function startLoadedTrack(
+        productId, playback, calledAt,
+        { lost = () => false, reload = null } = {},
+    ) {
         // `positionMs` is valid at `positionCapturedAtMs` (local clock; the
         // runtime stamps snapshots so). Internal callers pass TIDAL's own
         // playback, whose sync point can be seconds old: anchoring those
@@ -1299,6 +1342,7 @@
         const storeHolds = state => near(livePositionMs(getPlayback(state)));
         const positionHolds = state => playerHolds(state) && storeHolds(state);
         let commandedAt = null;
+        let reloadedAt = 0;
 
         await holdUntil({
             timeoutMs: TRACK_START_TIMEOUT_MS,
@@ -1306,7 +1350,17 @@
             abandoned: lost,
             matches: state => loaded(state) && playStateHolds(state) && positionHolds(state),
             correct(state) {
-                if (!loaded(state)) return false; // a seek now would be lost
+                if (!loaded(state)) {
+                    if (reload && playsAnother(state, productId) && Date.now() - reloadedAt >= PLAY_STATE_RETRY_MS) {
+                        reloadedAt = Date.now();
+                        commandedAt = null;
+                        reload();
+                        return true;
+                    }
+                    // Loading: the next PLAY waits from the end of that.
+                    if (commandedAt != null) commandedAt = Date.now();
+                    return false; // a seek now would be lost
+                }
                 // First: seek, then play or pause (PLAY makes the player
                 // load the track for real, keeping the position: 170 ms).
                 if (commandedAt == null) {
@@ -1317,7 +1371,10 @@
                 }
                 if (!playStateHolds(state)) {
                     // A PLAY on a stopped player reloads the track, so
-                    // don't repeat it while that's under way.
+                    // don't repeat it while that's under way. Verified live
+                    // (2026-12-30): 0.6-0.8 s to load, 0.55 s more until it
+                    // plays. Repeated a second after the first, each PLAY
+                    // stopped the start before it, for 4-10 s of silence.
                     if (Date.now() - commandedAt < PLAY_STATE_RETRY_MS) return false;
                     setPlaying(wantPlaying);
                     commandedAt = Date.now();

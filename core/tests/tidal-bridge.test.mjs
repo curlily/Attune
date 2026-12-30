@@ -1181,6 +1181,83 @@ test("TIDAL's own radio taking over while a song loads gives way to the session"
     assert.deepEqual(operations(events), []);
 });
 
+// The queue stays the session's; only the player goes elsewhere.
+function storeWhosePlayerGoesElsewhere(times) {
+    const store = createStore();
+    const dispatch = store.dispatch;
+    store.dispatch = action => {
+        const result = dispatch(action);
+        if (action?.type === "playQueue/RESET" && times > 0) {
+            times -= 1;
+            setTimeout(() => dispatch({
+                type: "test/SET_PLAYBACK",
+                payload: { mediaProduct: { productId: "303", referenceId: "mix-1" }, prefilled: false, playbackState: "PLAYING" },
+            }), 20);
+        }
+        return result;
+    };
+    return store;
+}
+
+test("TIDAL's radio reaching the player after the queue was written gives way", async () => {
+    // Seen live (2026-12-30): a song ended just as the next was loaded, and
+    // TIDAL played its radio for 16 s, with the session's queue, shown in sync.
+    const { bridge, events } = await loadAdapter({ store: storeWhosePlayerGoesElsewhere(1) });
+    const startedAt = Date.now();
+    await bridge.applySnapshot(sessionOfTwo());
+    assert.ok(Date.now() - startedAt < 5_000, "without waiting for the timeout");
+    await sleep(STORE_EVENT_SETTLE_MS);
+    assert.deepEqual(entryIds(bridge.getState()), ["session-current", "session-third"]);
+    assert.deepEqual(operations(events), []);
+});
+
+test("A TIDAL player that stays on another song is a failure, not a success", async () => {
+    const { bridge } = await loadAdapter({ store: storeWhosePlayerGoesElsewhere(Infinity) });
+    await assert.rejects(bridge.applySnapshot(sessionOfTwo()), /stayed on another song/);
+});
+
+test("A song that takes over a second to start isn't started over by the retry", async () => {
+    // Seen live (2026-12-30): PLAY loads for 0.7 s, and it plays 0.55 s after
+    // that. A PLAY before then begins all of it again.
+    const store = createStore();
+    const dispatch = store.dispatch;
+    const set = payload => dispatch({ type: "test/SET_PLAYBACK", payload });
+    let timers = [];
+    let plays = 0;
+    store.dispatch = action => {
+        if (action?.type !== "playbackControls/PLAY") return dispatch(action);
+        plays += 1;
+        timers.forEach(clearTimeout);
+        set({ prefilled: true, playbackState: "NOT_PLAYING" });
+        timers = [
+            setTimeout(() => set({ prefilled: false }), 700),
+            setTimeout(() => dispatch(action), 1_250),
+        ];
+        return undefined;
+    };
+    const { bridge } = await loadAdapter({ store });
+    await bridge.applySnapshot(sessionOfTwo());
+    assert.equal(plays, 1);
+    assert.equal(bridge.getState().playback.isPlaying, true);
+});
+
+test("Songs TIDAL has already stay behind a song while it starts", async () => {
+    // Seen live (2026-12-30): with nothing behind it, TIDAL's radio started.
+    const store = createStore();
+    const { bridge } = await loadAdapter({ store });
+    const session = sessionOfTwo();
+    await bridge.applySnapshot(session);
+    let shortest = Infinity;
+    const dispatch = store.dispatch;
+    store.dispatch = action => {
+        if (action?.type === "playQueue/RESET") shortest = Math.min(shortest, action.payload.elements.length);
+        return dispatch(action);
+    };
+    const [current, next] = session.queue;
+    await bridge.applySnapshot({ ...session, queue: [next, current], currentEntryId: next.entryId });
+    assert.equal(shortest, 2);
+});
+
 test("Attune's own seek that TIDAL carries out late isn't shared as the user's", async () => {
     // Seen live (2026-12-20): a song took 4 s to load, the seek landed
     // after that, and everyone was sent back to where it aimed.
