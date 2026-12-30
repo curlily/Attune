@@ -708,10 +708,13 @@ test("An advertisement is reported as an interruption while it plays", () => wit
     await settle();
     events.length = 0;
 
+    assert.equal(bridge.interruption(), null);
     page.startAd();
     await adRuns();
+    assert.deepEqual({ ...bridge.interruption() }, { active: true, reason: "ad" }, "a session starting now is told too");
     page.endAd();
     await settle();
+    assert.equal(bridge.interruption(), null);
     const interruptions = events.filter(event => event.type === "Interruption").map(event => ({ ...event.data }));
     assert.deepEqual(interruptions, [{ active: true, reason: "ad" }, { active: false, reason: "ad" }]);
 }));

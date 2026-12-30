@@ -1938,6 +1938,8 @@
         settle,
         prepareForSession,
         restoreAfterSession,
+        // For a session that starts meanwhile: events only tell of changes.
+        interruption: () => (interrupted ? { active: true, reason: "advertisement" } : null),
         recommend,
         setAutoplay,
 

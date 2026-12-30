@@ -63,7 +63,7 @@ use uuid::Uuid;
 
 use crate::{
     Error, Result,
-    bridge_controller::{ApplyOutcome, BridgeEvent},
+    bridge_controller::{ApplyOutcome, BridgeEvent, Interruption},
     network::{
         ClockEstimate, CloseReason, JoinCredentials, SessionClient, SessionClientConfig,
         SessionEvent, SubmitOutcome,
@@ -802,6 +802,7 @@ impl<B: ProviderBridge> Worker<B> {
         };
         self.refresh_local_covers(true).await;
         self.publish();
+        self.note_interruption().await;
         let mut drift_check = tokio::time::interval(DRIFT_CHECK_EVERY);
         drift_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let leave_reply = loop {
@@ -873,11 +874,7 @@ impl<B: ProviderBridge> Worker<B> {
                         Flow::Continue
                     }
                     Ok(BridgeEvent::Interruption(interruption)) => {
-                        if interruption.active && !matches!(self.sync, SyncState::SteppedOut | SyncState::Ended) {
-                            self.notify(Notice::Interrupted { reason: interruption.reason.clone() });
-                        }
-                        self.on_interruption(interruption.active, interruption.reason != "preview")
-                            .await;
+                        self.on_interruption(interruption).await;
                         Flow::Continue
                     }
                     Ok(_) => Flow::Continue,
@@ -1727,18 +1724,35 @@ impl<B: ProviderBridge> Worker<B> {
     /// The provider can't follow for a while (an advertisement), or can
     /// again. The session goes on meanwhile: step out, and rejoin after.
     /// Someone who stepped out themselves stays out.
-    async fn on_interruption(&mut self, active: bool, ends: bool) {
-        if active {
+    async fn on_interruption(&mut self, interruption: Interruption) {
+        if interruption.active {
             if matches!(self.sync, SyncState::SteppedOut | SyncState::Ended) {
                 return;
             }
             info!(session_id = %self.session_id, "The music client was interrupted; stepping out");
             self.interrupted = true;
-            self.interruption_ends = ends;
+            self.interruption_ends = interruption.reason != "preview";
+            self.notify(Notice::Interrupted {
+                reason: interruption.reason,
+            });
             self.step_out().await;
         } else if std::mem::take(&mut self.interrupted) {
             info!(session_id = %self.session_id, "The interruption is over; rejoining");
             self.resync().await;
+        }
+    }
+
+    /// The music app may be interrupted already when a session starts or is
+    /// loaded again, and only reports changes. Seen live (2026-12-30):
+    /// rejoining during an advertisement, SoundCloud was on "another song"
+    /// and loaded the session again every few seconds.
+    async fn note_interruption(&mut self) {
+        match self.bridge.interruption().await {
+            Ok(Some(interruption)) if interruption.active => {
+                self.on_interruption(interruption).await;
+            }
+            Ok(_) => {}
+            Err(error) => debug!(%error, "Could not ask whether the music app is interrupted"),
         }
     }
 
@@ -1765,7 +1779,10 @@ impl<B: ProviderBridge> Worker<B> {
                 return;
             }
             match self.client().request_snapshot().await {
-                Ok(snapshot) => self.apply_snapshot(snapshot).await,
+                Ok(snapshot) => {
+                    self.apply_snapshot(snapshot).await;
+                    self.note_interruption().await;
+                }
                 // A dropped connection reconnects and delivers a snapshot.
                 Err(Error::TransportClosed) => {}
                 Err(error) => {

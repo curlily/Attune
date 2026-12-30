@@ -105,6 +105,8 @@ struct FakeProvider {
     recommended_for: Mutex<Vec<String>>,
     /// What Attune switched the app's autoplay to, in order.
     autoplay_set: Mutex<Vec<bool>>,
+    /// What interrupts the music app now, by reason.
+    interrupted_by: Mutex<Option<String>>,
 }
 
 impl FakeProvider {
@@ -128,6 +130,7 @@ impl FakeProvider {
             recommendations: Mutex::default(),
             recommended_for: Mutex::default(),
             autoplay_set: Mutex::default(),
+            interrupted_by: Mutex::default(),
         })
     }
 
@@ -267,6 +270,7 @@ impl FakeProvider {
     }
 
     fn interruption_by(&self, reason: &str, active: bool) {
+        *self.interrupted_by.lock().unwrap() = active.then(|| reason.to_owned());
         let _ = self.events.send(BridgeEvent::Interruption(Interruption {
             active,
             reason: reason.to_owned(),
@@ -420,6 +424,14 @@ impl ProviderBridge for FakeProvider {
             .unwrap()
             .push(format!("restore {previous}"));
         Ok(())
+    }
+
+    async fn interruption(&self) -> Result<Option<Interruption>> {
+        let reason = self.interrupted_by.lock().unwrap().clone();
+        Ok(reason.map(|reason| Interruption {
+            active: true,
+            reason,
+        }))
     }
 
     async fn set_autoplay(&self, enabled: bool) -> Result<()> {
@@ -811,6 +823,49 @@ async fn an_interruption_steps_out_and_rejoins_when_it_is_over() {
 }
 
 #[tokio::test]
+async fn joining_during_an_interruption_waits_for_its_end() {
+    // Seen live (2026-12-30): SoundCloud left and rejoined during an
+    // advertisement. It had been reported to the session before, so the new
+    // one took the song it held for the wrong one and kept loading again.
+    let s = session(&[]).await;
+    s.b_provider.interruption(true);
+    sync_is(&s.b, SyncState::SteppedOut).await;
+    s.b.leave().await.expect("leave");
+
+    let b = SessionRuntime::join(
+        s.b_provider.clone(),
+        config(&s.server, "b2"),
+        s.a.credentials().clone(),
+    )
+    .await
+    .expect("join");
+    sync_is(&b, SyncState::SteppedOut).await;
+
+    s.a_provider
+        .local(Op::PlaybackSetPlaying { is_playing: false });
+    s.b_provider.interruption(false);
+    sync_is(&b, SyncState::Synced).await;
+    assert!(!s.b_provider.playing(), "caught up afterwards");
+}
+
+#[tokio::test]
+async fn a_resync_during_an_interruption_still_waits_for_its_end() {
+    let s = session(&[]).await;
+    s.b_provider.interruption(true);
+    sync_is(&s.b, SyncState::SteppedOut).await;
+
+    let loads = s.b_provider.loads();
+    s.b.resync().await.expect("resync");
+    // Matching already, it needn't load; either way it is out again.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.b.status().sync, SyncState::SteppedOut);
+    assert!(s.b_provider.loads() <= loads + 1);
+
+    s.b_provider.interruption(false);
+    sync_is(&s.b, SyncState::Synced).await;
+}
+
+#[tokio::test]
 async fn queue_changes_during_an_interruption_reach_the_session() {
     // Seen live (2026-12-23): a song started on a free SoundCloud account
     // begins with an advertisement; it never reached the others.
@@ -870,7 +925,10 @@ async fn only_an_advertisement_counts_as_coming_back() {
     s.a.step_out().await.expect("step out");
     eventually("their choice", || a_is(ParticipantStatus::Detached)).await;
 
+    // Following again, it still has to wait for the advertisement.
     s.a.resync().await.expect("resync");
+    eventually("back soon again", || a_is(ParticipantStatus::Resyncing)).await;
+    s.a_provider.interruption(false);
     eventually("back", || a_is(ParticipantStatus::Synced)).await;
     // Without a subscription, previews may never be over.
     s.a_provider.interruption_by("preview", true);

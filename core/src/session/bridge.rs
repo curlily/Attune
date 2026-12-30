@@ -7,7 +7,7 @@ use tokio::sync::broadcast;
 
 use crate::{
     Result,
-    bridge_controller::{ApplyOutcome, BridgeController, BridgeEvent},
+    bridge_controller::{ApplyOutcome, BridgeController, BridgeEvent, Interruption},
     protocol::{QueueEntry, SessionMusicState, SessionOperation, SessionSnapshot, TrackDescriptor},
 };
 
@@ -66,6 +66,13 @@ pub trait ProviderBridge: Send + Sync + 'static {
         async { Ok(()) }
     }
 
+    /// What interrupts the music app now, if anything. The events
+    /// ([`BridgeEvent::Interruption`]) only tell when that changes, which a
+    /// session that starts or loads again meanwhile would miss.
+    fn interruption(&self) -> impl Future<Output = Result<Option<Interruption>>> + Send {
+        async { Ok(None) }
+    }
+
     /// Switch the music app's own autoplay, as the user asked in Attune
     /// (the same as its own switch). The change comes back as
     /// [`BridgeEvent::Autoplay`] like the user's presses in the app.
@@ -119,6 +126,10 @@ impl ProviderBridge for BridgeController {
 
     fn restore_after_session(&self, previous: &Value) -> impl Future<Output = Result<()>> + Send {
         BridgeController::restore_after_session(self, previous)
+    }
+
+    async fn interruption(&self) -> Result<Option<Interruption>> {
+        BridgeController::interruption(self).await
     }
 
     async fn set_autoplay(&self, enabled: bool) -> Result<()> {

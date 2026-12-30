@@ -2677,6 +2677,7 @@
         settle: remoteChange(settle),
         prepareForSession: remoteChange(prepareForSession),
         restoreAfterSession: remoteChange(restoreAfterSession),
+        interruption: () => null,
         recommend,
         setAutoplay,
 

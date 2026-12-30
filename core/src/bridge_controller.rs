@@ -822,6 +822,11 @@ impl BridgeController {
             .await
     }
 
+    /// What interrupts the music app now (see the adapters' `interruption`).
+    pub async fn interruption(&self) -> Result<Option<Interruption>> {
+        self.call_protocol_value("interruption", &[]).await
+    }
+
     /// Switch the music app's autoplay, as the user asked in Attune (see the
     /// adapters' `setAutoplay`).
     pub async fn set_autoplay(&self, enabled: bool) -> Result<()> {
