@@ -121,8 +121,13 @@ function createStore() {
             losesWaitingSeeks: false,
             // Set by a test: TIDAL shows the song at once and loads nothing.
             hasItAlready: false,
+            // ... with the player still where it was paused before.
+            keepsPositionMs: 0,
+            // Set by a test: where the player is while the store is elsewhere.
+            ahead: null,
             getPosition() {
                 const controls = state.playbackControls;
+                if (this.ahead) return this.ahead.from + (Date.now() - this.ahead.at) / 1000;
                 return controls.playbackState === "PLAYING" ? livePosition(controls) : this.position;
             },
         },
@@ -137,7 +142,7 @@ function createStore() {
         loadTimers.forEach(clearTimeout);
         loads.push(productId);
         playRequested = false;
-        player.position = 0;
+        player.position = player.keepsPositionMs / 1000;
         player.prefetched = true;
         state.playbackControls.mediaProduct = { productId, referenceId };
         if (player.hasItAlready) {
@@ -168,6 +173,13 @@ function createStore() {
         controls.latestCurrentTime = player.position;
         controls.latestCurrentTimeSyncTimestamp = Date.now();
         controls.playbackState = "PLAYING";
+        if (!player.keepsPositionMs) return;
+        // Briefly at 0, then where the player was before.
+        controls.latestCurrentTime = 0;
+        setTimeout(() => update(s => {
+            s.playbackControls.latestCurrentTime = player.keepsPositionMs / 1000;
+            s.playbackControls.latestCurrentTimeSyncTimestamp = Date.now();
+        }), TRACK_LOAD_MS);
     }
 
     // TIDAL's open API client (RTK Query): `initiate` returns a thunk.
@@ -1295,6 +1307,24 @@ test("TIDAL takes a paused song whose player only seeks once it plays", async ()
     assert.ok(Math.abs(positionMs - 42_000) < 2_000, `${positionMs}`);
 });
 
+test("TIDAL paused far into another song joins a paused session at the session's position", async () => {
+    // Seen live (2026-12-30): its player still said 80 s, which was then
+    // shared as the user's seek.
+    const store = createStore();
+    Object.assign(store.sdk.activePlayer, { seeksWaitForStart: true, hasItAlready: true });
+    const { bridge, events } = await loadAdapter({ store });
+    store.sdk.activePlayer.keepsPositionMs = 80_300;
+    const startedAt = Date.now();
+    await bridge.applySnapshot({ ...sessionOfTwo(), playback: playback(false, 42_000) });
+    assert.ok(Date.now() - startedAt < 4_000, `took ${Date.now() - startedAt} ms`);
+    assert.ok(store.sdk.activePlayer.waitingSeeks.length <= 2, `${store.sdk.activePlayer.waitingSeeks}`);
+    await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: true });
+    await sleep(1_000);
+    const { positionMs, positionCapturedAtMs } = bridge.getState().playback;
+    assert.ok(Math.abs(positionMs + Date.now() - positionCapturedAtMs - 43_500) < 1_500, `${positionMs}`);
+    assert.deepEqual(operations(events), []);
+});
+
 // Seen live (2026-12-30): TIDAL started such a song at 0:00.
 async function pausedAt42() {
     const store = createStore();
@@ -1350,6 +1380,108 @@ test("A song TIDAL already had is at the session's position right after a paused
     store.sdk.activePlayer.hasItAlready = true;
     await bridge.applySnapshot({ ...session, queue: session.queue.slice(0, 1), playback: playback(false, 42_000) });
     assert.equal(bridge.getState().playback.positionMs, 42_000);
+});
+
+// Seen live (2026-12-30): each seek in a song's first half second was undone.
+async function seekWhileStarting(seekTo, { afterMs = 200, play = null } = {}) {
+    const { bridge, store, events } = await loadAdapter();
+    const session = sessionOfTwo();
+    await bridge.applySnapshot({ queue: session.queue.slice(1), currentEntryId: "session-third", playback: playback(false, 0) });
+    await sleep(STORE_EVENT_SETTLE_MS + 300);
+    events.length = 0;
+    const starting = play
+        ? play(bridge, store)
+        : bridge.applySnapshot({ ...session, playback: playback(true, 0) });
+    await sleep(TRACK_LOAD_MS + afterMs);
+    store.dispatch({ type: "playbackControls/SEEK", payload: seekTo });
+    await starting;
+    await sleep(1_500);
+    const { positionMs, positionCapturedAtMs } = bridge.getState().playback;
+    return { position: positionMs + Date.now() - positionCapturedAtMs, shared: operations(events).map(event => event.data) };
+}
+
+test("A seek in TIDAL while the session's song starts is kept and shared", async () => {
+    // The last one just after the start has settled.
+    for (const afterMs of [50, 400, 700]) {
+        const { position, shared } = await seekWhileStarting(90, { afterMs });
+        assert.ok(position > 90_000 && position < 95_000, `${position}`);
+        assert.deepEqual(shared.map(op => [op.type, op.entryId]), [["playback.seek", "session-current"]], JSON.stringify(shared));
+        assert.ok(shared[0].positionMs >= 90_000 && shared[0].positionMs < 92_000, `${shared[0].positionMs}`);
+    }
+});
+
+test("A seek right after pressing Play in TIDAL is kept and shared", async () => {
+    const { position, shared } = await seekWhileStarting(90, {
+        play: async (bridge, store) => store.dispatch({ type: "playbackControls/PLAY" }),
+    });
+    assert.ok(position > 90_000 && position < 95_000, `${position}`);
+    assert.deepEqual(shared.map(op => op.type), ["playback.setPlaying", "playback.seek"]);
+});
+
+test("A seek that waited in TIDAL's player isn't the user's in the next song", async () => {
+    // Seen live (2026-12-30): paused at 30 s, the next song jumped there.
+    const store = createStore();
+    store.sdk.activePlayer.seeksWaitForStart = true;
+    const { bridge, events } = await loadAdapter({ store });
+    const session = sessionOfTwo();
+    await bridge.applySnapshot({ queue: session.queue.slice(1), currentEntryId: "session-third", playback: playback(false, 42_000) });
+    // The user moves it on while paused: that one waits as well.
+    await sleep(STORE_EVENT_SETTLE_MS + 300);
+    store.dispatch({ type: "playbackControls/SEEK", payload: 77 });
+    await sleep(STORE_EVENT_SETTLE_MS + 300);
+    events.length = 0;
+    await bridge.applySnapshot({ ...session, playback: playback(true, 0) });
+    await sleep(700);
+    const { positionMs, positionCapturedAtMs } = bridge.getState().playback;
+    assert.ok(positionMs + Date.now() - positionCapturedAtMs < 5_000, `${positionMs}`);
+    assert.deepEqual(operations(events), []);
+});
+
+test("A seek that TIDAL's player carried out but its store lost is shared", async () => {
+    // Seen live (2026-12-30), in 2 of 63 seeks.
+    const { bridge, store, events } = await loadAdapter();
+    await bridge.applySnapshot(sessionOfTwo());
+    await sleep(STORE_EVENT_SETTLE_MS + 300);
+    events.length = 0;
+    store.dispatch({ type: "playbackControls/SEEK", payload: 90 });
+    store.sdk.activePlayer.ahead = { from: 90, at: Date.now() };
+    await sleep(60);
+    store.dispatch({ type: "playbackControls/TIME_UPDATE", payload: 1.5 });
+    await sleep(2_200);
+    const [{ data: shared }, ...others] = operations(events).filter(event => event.data.positionMs > 10_000);
+    assert.equal(shared.type, "playback.seek");
+    assert.ok(Math.abs(shared.positionMs - 91_400) < 1_000, `${shared.positionMs}`);
+    assert.deepEqual(others, []);
+});
+
+test("A seek that TIDAL's player takes seconds to carry out isn't taken back", async () => {
+    // Seen live (2026-12-30): to the end of a song, which had to load first.
+    const { bridge, store, events } = await loadAdapter();
+    await bridge.applySnapshot(sessionOfTwo());
+    await sleep(STORE_EVENT_SETTLE_MS + 300);
+    events.length = 0;
+    store.sdk.activePlayer.ahead = { from: 1, at: Date.now() };
+    store.dispatch({ type: "playbackControls/SEEK", payload: 90 });
+    await sleep(3_000);
+    const shared = operations(events).map(event => event.data);
+    assert.equal(shared.length, 1, JSON.stringify(shared));
+    assert.ok(Math.abs(shared[0].positionMs - 90_000) < 1_000, `${shared[0].positionMs}`);
+    assert.ok(bridge.getState().playback.positionMs >= 90_000);
+});
+
+test("The session's seek that TIDAL's store lost is corrected, not shared", async () => {
+    const { bridge, store, events } = await loadAdapter();
+    await bridge.applySnapshot(sessionOfTwo());
+    await sleep(STORE_EVENT_SETTLE_MS + 300);
+    events.length = 0;
+    await bridge.applyOperation({ type: "playback.seek", entryId: "session-current", positionMs: 90_000 });
+    store.sdk.activePlayer.ahead = { from: 90, at: Date.now() };
+    await sleep(400);
+    store.dispatch({ type: "playbackControls/TIME_UPDATE", payload: 1.5 });
+    await sleep(2_200);
+    const { positionMs, positionCapturedAtMs } = bridge.getState().playback;
+    assert.ok(Math.abs(positionMs + Date.now() - positionCapturedAtMs - 92_600) < 1_000, `${positionMs}`);
+    assert.deepEqual(operations(events).filter(event => event.data.positionMs > 10_000), []);
 });
 
 // A hidden, paused page: its timers come a minute late, a worker's on time.

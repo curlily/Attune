@@ -30,6 +30,8 @@
     const TRACK_HOLD_RETRY_MS = 100;
     // Longer than a loading track takes to undo a seek (about 230 ms).
     const PAUSED_SEEK_RETRY_MS = 400;
+    // How long a jump while a track starts has to last to be the user's seek.
+    const USER_SEEK_STABLE_MS = 250;
     const PLAY_STATE_RETRY_MS = 1_000;
     const TRACK_HOLD_TOLERANCE_MS = 1_000;
     // Waiting for TIDAL's restore after attaching: done once its queue and play
@@ -1022,6 +1024,7 @@
      */
     function rebaseLocalChanges() {
         if (!store) return;
+        keepSuppressedSeek(previousStoreState, store.getState());
         clearTimeout(storeEventTimer);
         storeEventTimer = null;
         pendingStoreState = null;
@@ -1066,7 +1069,13 @@
         if (!Number.isFinite(positionMs) || positionMs < 0) {
             throw new TypeError("positionMs must be a non-negative number");
         }
-        if (own) ownSeek = { positionMs, at: Date.now() };
+        if (own) {
+            ownSeek = { positionMs, at: Date.now() };
+            // While it plays the player seeks at once.
+            if (store?.getState()?.playbackControls?.playbackState !== "PLAYING") {
+                waitingSeeks = [...waitingSeeks.slice(-19), positionMs];
+            }
+        }
         // TIDAL's internal seek action uses seconds, while Attune uses ms.
         dispatch("playbackControls/SEEK", positionMs / 1000);
     }
@@ -1415,29 +1424,83 @@
         const playerHolds = state => near(actualPositionMs(state));
         const storeHolds = state => near(livePositionMs(getPlayback(state)));
         // Verified live (2026-12-30): on a track that never started, TIDAL's
-        // player keeps a seek until it plays, and says 0 until then. Asking
-        // again only piles up seeks (90 in 10 s). A seek undone by the load
-        // looks the same, so ask twice, then leave it: it is carried out when
-        // the track starts.
+        // player keeps a seek until it plays. Until then it says 0, or where
+        // TIDAL was paused in the track before (80 s, in a paused session just
+        // joined). Asking again only piles up seeks (90 in 10 s). A seek
+        // undone by the load looks the same, so ask twice, then leave it: it
+        // is carried out when the track starts.
         let seeks = 0;
         let soughtAt = 0;
+        let soughtFrom = null;
         const seekToTarget = () => {
-            seeks += 1;
+            const from = store ? actualPositionMs(store.getState()) : null;
+            seeks = from === soughtFrom ? seeks + 1 : 1;
+            soughtFrom = from;
             soughtAt = Date.now();
             seek(target());
         };
-        const saysZero = state => !wantPlaying && getPlayerPosition != null && actualPositionMs(state) === 0;
-        const seekWaits = state => seeks >= 2 && saysZero(state);
+        const isUnmoved = state => !wantPlaying && getPlayerPosition != null &&
+            actualPositionMs(state) === soughtFrom;
+        const seekWaits = state => seeks >= 2 && isUnmoved(state);
         const positionHolds = state => (playerHolds(state) || seekWaits(state)) && storeHolds(state);
+        // The user's own seek while the track starts. Verified live
+        // (2026-12-30): each seek in the first 0.5 s was undone. TIDAL jumps by
+        // itself too, but only to where the track before was, to a seek that
+        // waited in the player, or to 0 and on from there.
+        const startedAt = Date.now();
+        // Where the player was at the PLAY: it starts at 0, then goes there.
+        let leftover = store ? actualPositionMs(store.getState()) : 0;
+        let hasPlayed = false;
+        let jump = null;
+        // Where TIDAL jumped to, or null. The player can report the old
+        // position once more after a seek, so the store's counts as well.
+        const jumpedTo = state => {
+            if (!wantPlaying || !loaded(state)) return null;
+            if (playStateHolds(state)) {
+                hasPlayed = true;
+                // Stalled after this it is buffering: no PLAY for a second.
+                if (commandedAt != null) commandedAt = Date.now();
+            }
+            const position = actualPositionMs(state);
+            const elapsed = Date.now() - startedAt;
+            const byItself = at => near(at) || [0, leftover, ...waitingSeeks].some(from =>
+                at >= from - TRACK_HOLD_TOLERANCE_MS && at <= from + elapsed + TRACK_HOLD_TOLERANCE_MS);
+            if (!hasPlayed) return null;
+            return [position, livePositionMs(getPlayback(state))].find(at => !byItself(at)) ?? null;
+        };
+        const userSought = state => {
+            const position = jumpedTo(state);
+            if (position == null) {
+                jump = null;
+                return false;
+            }
+            const now = Date.now();
+            if (!jump || position < jump.position - TRACK_HOLD_TOLERANCE_MS ||
+                position > jump.position + (now - jump.at) + TRACK_HOLD_TOLERANCE_MS) {
+                jump = { position, at: now };
+            }
+            if (now - jump.at < USER_SEEK_STABLE_MS) return false;
+            if (Math.abs(actualPositionMs(state) - position) > TRACK_HOLD_TOLERANCE_MS) seek(position);
+            else if (Math.abs(livePositionMs(getPlayback(state)) - position) > TRACK_HOLD_TOLERANCE_MS) {
+                dispatch("playbackControls/TIME_UPDATE", position / 1000);
+            }
+            return true;
+        };
         let commandedAt = playAsked ? Date.now() : null;
         let reloadedAt = 0;
 
         await holdUntil({
             timeoutMs: TRACK_START_TIMEOUT_MS,
             stableMs: wantPlaying ? TRACK_HOLD_STABLE_MS : TRACK_HOLD_PAUSED_STABLE_MS,
-            abandoned: lost,
+            abandoned: state => {
+                if (lost(state)) return true;
+                if (!userSought(state)) return false;
+                userSeek = { productId: String(productId) };
+                return true;
+            },
             matches: state => loaded(state) && playStateHolds(state) && positionHolds(state),
             correct(state) {
+                if (jump) return false; // perhaps the user's
                 if (!loaded(state)) {
                     if (reload && playsAnother(state, productId) && Date.now() - reloadedAt >= PLAY_STATE_RETRY_MS) {
                         reloadedAt = Date.now();
@@ -1453,6 +1516,7 @@
                 // load the track for real, keeping the position: 170 ms).
                 if (commandedAt == null) {
                     if (!positionHolds(state)) seekToTarget();
+                    leftover = actualPositionMs(store.getState());
                     setPlaying(wantPlaying);
                     commandedAt = Date.now();
                     return true;
@@ -1469,7 +1533,7 @@
                     return true;
                 }
                 if (!playerHolds(state) && !seekWaits(state)) {
-                    if (saysZero(state) && Date.now() - soughtAt < PAUSED_SEEK_RETRY_MS) return false;
+                    if (isUnmoved(state) && Date.now() - soughtAt < PAUSED_SEEK_RETRY_MS) return false;
                     seekToTarget();
                     return true;
                 }
@@ -1490,11 +1554,121 @@
         // The position is Attune's from here on, not left over from the song
         // before. Verified live (2026-12-30): 3:25 right after a load read as 0.
         activeTrackStartedAt = null;
+        if (hasPlayed) waitingSeeks = [];
         loadedPaused = wantPlaying ? null : { productId: String(productId), positionMs: target() };
     }
 
     // The song Attune loaded paused and that hasn't played since.
     let loadedPaused = null;
+    const POSITION_CHECK_MS = 700;
+    const POSITION_JUMP_MS = 2_000;
+    // The bounces seen took 60-130 ms; a user seeking back takes longer.
+    const BOUNCE_MS = 500;
+    const BOUNCE_MEMORY_MS = 5_000;
+    let positionTimer = null;
+    let storePosition = null; // as last seen, with its song and time
+    let storeJump = null; // its last jump: from, to, at
+    let lostSeek = null; // a jump taken back: to, at
+
+    /**
+     * Notice a seek that TIDAL's store shows and then takes back, although
+     * the player carried it out.
+     *
+     * Verified live (2026-12-30, TIDAL without Attune): after 2 of 63 seeks a
+     * last progress report from before the seek put the store back, and it
+     * stayed there while the player went on from the new position. A store
+     * that is merely ahead of the player is no such case: the player says the
+     * old position for over a second when it seeks to a part it has to load.
+     */
+    function noteStorePosition(state) {
+        const now = Date.now();
+        const playback = getPlayback(state);
+        const productId = String(state?.playbackControls?.mediaProduct?.productId);
+        const seen = { productId, isPlaying: playback.isPlaying, positionMs: livePositionMs(playback), at: now };
+        const last = storePosition;
+        storePosition = seen;
+        if (!last || last.productId !== productId) {
+            storeJump = null;
+            lostSeek = null;
+            return;
+        }
+        const expected = last.positionMs + (last.isPlaying ? now - last.at : 0);
+        if (Math.abs(seen.positionMs - expected) <= POSITION_JUMP_MS) return;
+        const isBack = storeJump && now - storeJump.at < BOUNCE_MS &&
+            Math.abs(seen.positionMs - storeJump.from) <= POSITION_JUMP_MS;
+        lostSeek = isBack ? { to: storeJump.to, at: storeJump.at } : null;
+        storeJump = { from: expected, to: seen.positionMs, at: now };
+        clearTimeout(positionTimer);
+        if (lostSeek && getPlayerPosition) positionTimer = setTimeout(restoreLostSeek, POSITION_CHECK_MS);
+    }
+
+    function restoreLostSeek() {
+        const state = store?.getState();
+        if (!lostSeek || !state) return;
+        const sinceSeek = Date.now() - lostSeek.at;
+        const position = actualPositionMs(state);
+        const isThere = position >= lostSeek.to - TRACK_HOLD_TOLERANCE_MS &&
+            position <= lostSeek.to + sinceSeek + TRACK_HOLD_TOLERANCE_MS;
+        if (isThere && state.playbackControls.playbackState === "PLAYING") {
+            lostSeek = null;
+            // The corrected store shows the seek like any other.
+            if (Math.abs(position - livePositionMs(getPlayback(state))) > TRACK_HOLD_TOLERANCE_MS) {
+                dispatch("playbackControls/TIME_UPDATE", position / 1000);
+            }
+        } else if (sinceSeek < BOUNCE_MEMORY_MS) {
+            positionTimer = setTimeout(restoreLostSeek, POSITION_CHECK_MS);
+        }
+    }
+
+    // Seeks the player may still keep for when it plays, in ms (see
+    // `startLoadedTrack`). It carries them out on the next song too.
+    let waitingSeeks = [];
+    // A seek of the user's that ended a hold, not shared yet.
+    let userSeek = null;
+
+    function shareUserSeek() {
+        if (!userSeek || applying > 0) return;
+        const { productId } = userSeek;
+        userSeek = null;
+        const state = store?.getState();
+        if (String(state?.playbackControls?.mediaProduct?.productId) !== productId) return;
+        const { currentEntryId } = getState();
+        if (currentEntryId == null) return;
+        sendOperation({
+            type: "playback.seek",
+            entryId: currentEntryId,
+            positionMs: Math.round(livePositionMs(getPlayback(state))),
+        });
+    }
+
+    // Holds running (see `holdUntil`); they notice the user's seeks themselves.
+    let holds = 0;
+
+    /**
+     * Keep a seek of the user's that falls into the time in which local
+     * changes aren't shared: while a session change is still being applied,
+     * or just after it. Verified live (2026-12-30): 20 ms after a song's
+     * start was settled, a seek was dropped, and undone 3 s later.
+     */
+    function keepSuppressedSeek(beforeReduxState, afterReduxState) {
+        const settling = Date.now() < suppressLocalChangesUntil;
+        if (holds > 0 || !(applying > 0 || settling) || !beforeReduxState || !afterReduxState) return;
+        if (trackReferenceOf(beforeReduxState) !== trackReferenceOf(afterReduxState)) return;
+        let before;
+        let after;
+        try {
+            before = stateFromRedux(beforeReduxState);
+            after = stateFromRedux(afterReduxState);
+        } catch {
+            return;
+        }
+        if (!after.playback.isPlaying || after.playback.positionMs <= TRACK_START_POSITION_MS) return;
+        if (!positionWasSought(before, after)) return;
+        userSeek = { productId: String(afterReduxState.playbackControls.mediaProduct?.productId) };
+        // Otherwise shared once the change is applied.
+        if (applying === 0) setTimeout(shareUserSeek, REMOTE_CHANGE_SUPPRESSION_MS);
+    }
+
     // Counts the session's changes, to notice a new one.
     let remoteChanges = 0;
 
@@ -1510,6 +1684,7 @@
         if (!loadedPaused) return;
         const { productId } = loadedPaused;
         if (String(state?.playbackControls?.mediaProduct?.productId) !== productId) {
+            waitingSeeks.push(loadedPaused.positionMs);
             loadedPaused = null;
             return;
         }
@@ -1541,7 +1716,8 @@
         if (!store || remoteChanges !== change) return;
         const state = store.getState();
         rebaseLocalChanges();
-        if (!stopped(state)) return;
+        if (!stopped(state)) return shareUserSeek();
+        userSeek = null;
         // Paused or skipped meanwhile: that is the user's, so share it.
         previousStoreState = pressed;
         suppressLocalChangesUntil = 0;
@@ -1564,6 +1740,7 @@
     function holdUntil({ timeoutMs, stableMs, matches, correct, abandoned = () => false }) {
         suppressLocalChangesUntil = Date.now() + timeoutMs + REMOTE_CHANGE_SUPPRESSION_MS;
         const deadline = Date.now() + timeoutMs;
+        holds += 1;
         return new Promise((resolve, reject) => {
             let matchingSince = null;
             let lastCorrected = 0;
@@ -1575,6 +1752,7 @@
             const finish = (error, value) => {
                 if (done) return;
                 done = true;
+                holds -= 1;
                 clearTimeout(timer);
                 unsubscribe();
                 setRemoteMutationWindow();
@@ -2111,8 +2289,13 @@
 
     function subscribeToStore() {
         previousStoreState = store.getState();
+        let controls = null;
         storeUnsubscribe = store.subscribe(() => {
             const nextState = store.getState();
+            if (nextState?.playbackControls !== controls) {
+                controls = nextState?.playbackControls;
+                noteStorePosition(nextState);
+            }
             if (!nextState?.view?.appReady) return;
 
             // On every change, before debouncing or suppression, so remote
@@ -2132,6 +2315,7 @@
             previousStoreState = after;
             pendingStoreState = null;
             storeEventTimer = null;
+            keepSuppressedSeek(before, after);
             if (before && after) emitLocalChanges(before, after);
             if (after) keepShuffleAndRepeatOff(after);
         }, STORE_EVENT_DEBOUNCE_MS);
@@ -2302,6 +2486,7 @@
     async function dispose() {
         keepNeutral = false;
         if (storeEventTimer) clearTimeout(storeEventTimer);
+        clearTimeout(positionTimer);
         storeEventTimer = null;
         storeUnsubscribe?.();
         storeUnsubscribe = null;
@@ -2310,6 +2495,10 @@
         openApi = null;
         getPlayerPosition = null;
         loadedPaused = null;
+        userSeek = null;
+        waitingSeeks = [];
+        storePosition = null;
+        lostSeek = null;
         previousStoreState = null;
         pendingStoreState = null;
         entryIdByQueueUid.clear();
@@ -2340,6 +2529,7 @@
                     scheduleEmit(store.getState());
                 }
                 takenOverFrom = null;
+                shareUserSeek();
             }
         };
     }
