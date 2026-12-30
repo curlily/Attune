@@ -427,7 +427,8 @@
     }
 
     /**
-     * YouTube Music's song search. Resolves to candidates in its ranking.
+     * YouTube Music's song search as the app does it, signed in. Resolves to
+     * candidates in its ranking.
      *
      * Seen live (2026-11-18): looking up a 216-song list, one search was
      * refused with an object, not an Error. That isn't a lookup failure, so
@@ -436,7 +437,7 @@
      * worked a moment later. Refusals are tried again; if they go on, only
      * this song counts as not found.
      */
-    async function searchSongs(query) {
+    async function searchSongsSignedIn(query) {
         const response = await fetchRetrying(
             "/search",
             { query, params: SEARCH_SONGS_PARAMS },
@@ -465,17 +466,19 @@
     }
 
     /**
-     * The same search in another language. YouTube Music names artists in
-     * the request's language (verified live, 2026-11-15): one video is by
-     * "米津玄師" with `hl: "ja"` and "Kenshi Yonezu" with `hl: "en"`, and
-     * with `hl: "ko"` by "BTS (방탄소년단)". The app's network manager always
-     * uses the page's language, so this asks YouTube's API directly with the
-     * page's own client settings, only the language changed.
+     * The same search without the account: YouTube's API asked directly with
+     * the page's own client settings, but not the `Authorization` header the
+     * app's network manager adds. Playback can't do without that header.
+     *
+     * `language`: YouTube Music names artists in the request's language
+     * (verified live, 2026-11-15): one video is by "米津玄師" with `hl: "ja"`
+     * and "Kenshi Yonezu" with `hl: "en"`, and with `hl: "ko"` by "BTS
+     * (방탄소년단)". The page's own language if left out.
      */
-    async function searchSongsIn(query, language) {
+    async function searchSongs(query, language) {
         const context = structuredClone(window.ytcfg?.get?.("INNERTUBE_CONTEXT"));
         if (!context?.client) throw new Error("YouTube Music's client settings are unavailable");
-        context.client.hl = language;
+        if (language) context.client.hl = language;
         const key = window.ytcfg.get("INNERTUBE_API_KEY");
         const response = await withTimeout(
             fetch(`/youtubei/v1/search?prettyPrint=false${key ? `&key=${encodeURIComponent(key)}` : ""}`, {
@@ -484,19 +487,38 @@
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ context, query, params: SEARCH_SONGS_PARAMS }),
             }).then(reply => {
-                if (!reply.ok) throw new Error(`YouTube Music search in ${language} failed (${reply.status})`);
+                if (!reply.ok) throw new Error(`YouTube Music search failed for "${query}" (${reply.status})`);
                 return reply.json();
             }),
-            `YouTube Music search timed out for "${query}" in ${language}`,
+            `YouTube Music search timed out for "${query}"`,
         );
         return songsOf(response);
+    }
+
+    /**
+     * What `find(search)` finds searching without the account, else with it.
+     *
+     * Verified live (2026-12-30): signed in, YouTube Music's search left out
+     * the originals of 15 of 16 famous songs ("Billie Jean", "Hotel
+     * California") and listed only covers. Without the account all 16 came
+     * first, and the account could play them.
+     */
+    async function findSong(find) {
+        try {
+            const found = await find(query => searchSongs(query));
+            // Signed out, the app's own search is the same one.
+            if (found || window.ytcfg.get("LOGGED_IN") === false) return found;
+        } catch (error) {
+            console.warn("[Attune] Searching with the account instead:", errorText(error));
+        }
+        return find(searchSongsSignedIn);
     }
 
     // The artists of the same candidates, named in `language`.
     async function alternateNames({ query, candidates, language }) {
         const wanted = new Set(candidates.map(candidate => candidate.videoId));
         const names = new Map();
-        for (const song of await searchSongsIn(query, language)) {
+        for (const song of await searchSongs(query, language)) {
             if (wanted.has(song.videoId)) names.set(song.videoId, song.track.artists);
         }
         return names;
@@ -535,11 +557,11 @@
         const key = matcher.cacheKey(track);
         if (resolvedVideoIdCache.has(key)) return resolvedVideoIdCache.get(key);
         // YouTube Music has no ISRCs: text search only.
-        const best = await matcher.searchText(track, searchSongs, {
+        const best = await findSong(search => matcher.searchText(track, search, {
             idOf: candidate => candidate.videoId,
             withoutApostrophes: true,
             alternateNames,
-        });
+        }));
         if (!best) {
             throw new TrackLookupError(`No matching YouTube Music song found for "${track.title}"`);
         }
@@ -1617,17 +1639,19 @@
         } else {
             const video = descriptorOf(entry.item);
             const queries = matcher.searchQueries(video, { withoutApostrophes: true });
-            const lookUp = async query => matcher.songForVideo(video, await searchSongs(query))?.videoId ?? null;
-            if (urgent) {
-                // The first query's answer wins if it has one.
-                const answers = await Promise.all(queries.map(query => lookUp(query).catch(() => null)));
-                song = answers.find(Boolean) ?? null;
-            } else {
-                for (const query of queries) {
-                    song = await lookUp(query);
-                    if (song) break;
+            song = await findSong(async search => {
+                const lookUp = async query => matcher.songForVideo(video, await search(query))?.videoId ?? null;
+                if (urgent) {
+                    // The first query's answer wins if it has one.
+                    const answers = await Promise.all(queries.map(query => lookUp(query).catch(() => null)));
+                    return answers.find(Boolean) ?? null;
                 }
-            }
+                for (const query of queries) {
+                    const found = await lookUp(query);
+                    if (found) return found;
+                }
+                return null;
+            });
         }
         rememberSwap(entry.videoId, song);
         return song;

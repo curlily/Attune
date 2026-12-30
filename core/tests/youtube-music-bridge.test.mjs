@@ -236,6 +236,43 @@ function createYouTubeMusic() {
         },
     };
 
+    // What the "Songs" search finds, with or without the account.
+    async function search(query) {
+        const rows = Object.entries(CATALOG)
+            // Like the real search, the title without a trailing "(…)" is
+            // enough, apostrophes or not. The "Songs" filter leaves videos out.
+            .filter(([, song]) => !song.videoType)
+            .filter(([, song]) => !(song.hiddenByApostrophe && /['’]/.test(query)))
+            .filter(([, song]) => query.replace(/['’]/g, "")
+                .includes(song.title.replace(/\s*\([^)]*\)$/, "").replace(/['’]/g, "")))
+            .map(([videoId, song]) => ({
+                musicResponsiveListItemRenderer: {
+                    playlistItemData: { videoId },
+                    flexColumns: [
+                        { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: song.title }] } } },
+                        {
+                            musicResponsiveListItemFlexColumnRenderer: {
+                                text: { runs: [...byline(song).runs, { text: " • " }, { text: song.length }] },
+                            },
+                        },
+                    ],
+                },
+            }));
+        return { contents: { sectionListRenderer: { contents: [{ musicShelfRenderer: { contents: rows } }] } } };
+    }
+
+    // The page's own `fetch`: YouTube's API without the account's header.
+    async function pageFetch(url, { headers, body }) {
+        assert.match(url, /^\/youtubei\/v1\/search\?/);
+        assert.ok(!Object.keys(headers).some(name => /^authorization$/i.test(name)), "asked without the account");
+        const { query, context } = JSON.parse(body);
+        assert.equal(context.client.clientName, "WEB_REMIX");
+        requests.push(`search:${query}`);
+        const found = await page.search(query, { signedIn: false });
+        if (found.status) return { ok: false, status: found.status };
+        return { ok: true, status: 200, json: async () => found };
+    }
+
     const network = {
         async fetch(path, params) {
             if (path === "/next") {
@@ -251,31 +288,15 @@ function createYouTubeMusic() {
                     } } } },
                 };
             }
-            requests.push(path === "/search" ? `search:${params.query}` : `queue:${params.videoIds.join(",")}`);
+            if (path === "/search") {
+                requests.push(`account search:${params.query}`);
+                return page.search(params.query, { signedIn: true });
+            }
+            requests.push(`queue:${params.videoIds.join(",")}`);
             if (path === "/music/get_queue") {
                 return { queueDatas: params.videoIds.filter(id => CATALOG[id]).map(id => ({ content: queueItem(id) })) };
             }
-            const rows = Object.entries(CATALOG)
-                // Like the real search, the title without a trailing "(…)" is
-                // enough, apostrophes or not. The "Songs" filter leaves videos out.
-                .filter(([, song]) => !song.videoType)
-                .filter(([, song]) => !(song.hiddenByApostrophe && /['’]/.test(params.query)))
-                .filter(([, song]) => params.query.replace(/['’]/g, "")
-                    .includes(song.title.replace(/\s*\([^)]*\)$/, "").replace(/['’]/g, "")))
-                .map(([videoId, song]) => ({
-                    musicResponsiveListItemRenderer: {
-                        playlistItemData: { videoId },
-                        flexColumns: [
-                            { musicResponsiveListItemFlexColumnRenderer: { text: { runs: [{ text: song.title }] } } },
-                            {
-                                musicResponsiveListItemFlexColumnRenderer: {
-                                    text: { runs: [...byline(song).runs, { text: " • " }, { text: song.length }] },
-                                },
-                            },
-                        ],
-                    },
-                }));
-            return { contents: { sectionListRenderer: { contents: [{ musicShelfRenderer: { contents: rows } }] } } };
+            throw new Error(`Unexpected request ${path}`);
         },
     };
 
@@ -284,6 +305,9 @@ function createYouTubeMusic() {
         queueService,
         playerApi,
         network,
+        search,
+        fetch: pageFetch,
+        signedIn: true,
         actions,
         requests,
         calls,
@@ -358,7 +382,15 @@ async function loadAdapter(setup, { pageSetTimeout = setTimeout, pageSetInterval
             addEventListener: page.media.addEventListener,
             removeEventListener: page.media.removeEventListener,
             localStorage: page.localStorage,
+            ytcfg: {
+                get: name => ({
+                    INNERTUBE_CONTEXT: { client: { clientName: "WEB_REMIX", hl: "en" } },
+                    LOGGED_IN: page.signedIn,
+                })[name],
+            },
         },
+        fetch: (url, options) => page.fetch(url, options),
+        structuredClone,
         document: { querySelector: selector => elements[selector] ?? null },
         performance: { now: () => Date.now() },
         crypto: { randomUUID: () => `generated-${++randomId}` },
@@ -473,19 +505,20 @@ test("YouTube Music skips upcoming tracks it cannot find and reports them", () =
 test("A refused search is tried again, and one that stays refused costs only its song", () => withAdapter(async ({ bridge, page }) => {
     // Seen live: one refused search (an object, not an Error) failed a
     // whole 216-song list and stopped YouTube Music following the session.
-    const fetch = page.network.fetch;
+    const search = page.search;
     let refusals = 0;
     let refusedA = false;
-    page.network.fetch = async (path, params) => {
-        if (path === "/search" && params.query.includes(CATALOG.b.title)) {
+    page.search = async (query, { signedIn }) => {
+        if (!signedIn) return { status: 429 };
+        if (query.includes(CATALOG.b.title)) {
             refusals += 1;
             throw { error: "refused", status: 429 };
         }
-        if (path === "/search" && params.query.includes(CATALOG.a.title) && !refusedA) {
+        if (query.includes(CATALOG.a.title) && !refusedA) {
             refusedA = true;
             throw { error: "refused once", status: 429 };
         }
-        return fetch(path, params);
+        return search(query);
     };
     const outcome = await bridge.applySnapshot({
         queue: [entry("session-a", "a"), entry("session-b", "b"), entry("session-c", "c")],
@@ -496,6 +529,33 @@ test("A refused search is tried again, and one that stays refused costs only its
     assert.deepEqual(entryIds(bridge.getState()), ["session-a", "session-c"]);
     assert.ok(refusedA, "A's search was refused once and found it after");
     assert.ok(refusals >= 3, `B's search was tried ${refusals} times`);
+}));
+
+test("Songs are searched without the account, which leaves originals out", () => withAdapter(async ({ bridge, page }) => {
+    // Verified live: signed in, the search listed only covers.
+    const search = page.search;
+    page.search = async (query, { signedIn }) => (signedIn ? { contents: {} } : search(query));
+    await loadSession(bridge, ["a", "b"]);
+    assert.deepEqual(entryIds(bridge.getState()), ["session-a", "session-b"]);
+    assert.deepEqual(page.requests.filter(request => request.startsWith("account")), [], "one search per song");
+}));
+
+test("A song only the account's search has is still found", () => withAdapter(async ({ bridge, page }) => {
+    const search = page.search;
+    page.search = async (query, { signedIn }) => (signedIn ? search(query) : { contents: {} });
+    await loadSession(bridge, ["a", "b"]);
+    assert.deepEqual(entryIds(bridge.getState()), ["session-a", "session-b"]);
+}));
+
+test("Signed out, a song that isn't found is searched for once", () => withAdapter(async ({ bridge, page }) => {
+    page.signedIn = false;
+    const outcome = await bridge.applySnapshot({
+        queue: [entry("session-a", "a"), ghost("session-ghost")],
+        currentEntryId: "session-a",
+        playback: playback(),
+    });
+    assert.deepEqual([...outcome.unavailableEntryIds], ["session-ghost"]);
+    assert.deepEqual(page.requests.filter(request => request.startsWith("account")), []);
 }));
 
 test("YouTube Music rejects an unplayable current track and changes nothing", () => withAdapter(async ({ bridge, page }) => {
@@ -513,7 +573,11 @@ test("YouTube Music rejects an unplayable current track and changes nothing", ()
         },
     );
     assert.deepEqual(page.actions, [], "the queue must not be touched");
-    assert.deepEqual(page.requests, ["search:Ghost Song Nobody"], "the rest isn't looked up");
+    assert.deepEqual(
+        page.requests,
+        ["search:Ghost Song Nobody", "account search:Ghost Song Nobody"],
+        "looked up both ways, and the rest isn't",
+    );
 }));
 
 test("Joining a paused session ends up paused at the session's position", () => withAdapter(async ({ bridge, page, events }) => {
@@ -816,10 +880,10 @@ test("A new queue starts its current song before the rest is looked up", () => {
     let release;
     const held = new Promise(resolve => { release = resolve; });
     return withAdapter(page => {
-        const fetch = page.network.fetch;
-        page.network.fetch = async (path, params) => {
-            if (path === "/search" && !params.query.startsWith("Song A")) await held;
-            return fetch(path, params);
+        const search = page.search;
+        page.search = async query => {
+            if (!query.startsWith("Song A")) await held;
+            return search(query);
         };
     }, async ({ bridge, page }) => {
         const loading = loadSession(bridge, ["a", "b", "c"]);
@@ -908,7 +972,7 @@ test("A song another YouTube Music user queued plays by its video ID, without a 
         playback: playback(),
     });
     assert.deepEqual([...outcome.unavailableEntryIds], []);
-    assert.deepEqual(page.requests.filter(request => request.startsWith("search:")), []);
+    assert.deepEqual(page.requests.filter(request => request.includes("search:")), []);
     assert.equal(page.store.getState().queue.items.at(-1).playlistPanelVideoRenderer.videoId, "omv");
 }));
 
@@ -942,10 +1006,10 @@ test("A music video that becomes the current song is held before it plays, and i
     let release;
     const held = new Promise(resolve => { release = resolve; });
     return withAdapter(page => {
-        const fetch = page.network.fetch;
-        page.network.fetch = async (path, params) => {
-            if (path === "/search" && params.query.includes("Blinding")) await held;
-            return fetch(path, params);
+        const search = page.search;
+        page.search = async query => {
+            if (query.includes("Blinding")) await held;
+            return search(query);
         };
     }, async ({ bridge, page, events }) => {
         await loadSession(bridge);
@@ -1010,7 +1074,7 @@ test("Songs found for music videos are remembered across reloads", async () => {
                 await sleep(50);
             }
             assert.equal(bridge.getState().queue[0].track.providerTrackId, "lights");
-            searches = page.requests.filter(request => request.startsWith("search:"));
+            searches = page.requests.filter(request => request.includes("search:"));
         }).then(() => searches);
     };
     assert.ok((await playVideo()).length > 0, "looked up the first time");
