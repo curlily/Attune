@@ -692,6 +692,66 @@ test("The user's queue edits are published as small operations", async () => {
     assert.deepEqual(operations(events), [{ type: "queue.move", entryId: "session-c", toIndex: 2 }]);
 });
 
+test("A pause or play pressed in Spotify around someone else's change is shared", async () => {
+    // Seen live (2026-12-30): a pause right before a seek in TIDAL was lost,
+    // and the session played on.
+    const seek = { type: "playback.seek", entryId: "session-a", positionMs: 60_000 };
+    const insert = { type: "queue.insert", index: 1, entry: entry("session-new", "spotify:track:c") };
+    for (const [playing, operation, afterMs] of [
+        [true, seek, -100], [true, seek, 5], [true, seek, 120], [true, seek, 280], [false, seek, -100],
+        [false, seek, 120], [true, insert, -100], [true, insert, 120],
+        // Pressed again right after someone else's pause.
+        [true, { type: "playback.setPlaying", isPlaying: false }, 120],
+    ]) {
+        const { bridge, spotify, events } = await loadAdapter();
+        await loadSession(bridge, ["a", "b", "c"], playback(playing, 5_000));
+        await sleep(600);
+        events.length = 0;
+        const pressed = operation.type === "playback.setPlaying" ? !operation.isPlaying : !playing;
+        const press = () => spotify.act(model => { model.isPaused = !pressed; });
+        if (afterMs < 0) {
+            await press();
+            await sleep(-afterMs - 30);
+            await bridge.applyOperation(operation);
+        } else {
+            const applied = bridge.applyOperation(operation);
+            await sleep(afterMs);
+            await press();
+            await applied;
+        }
+        await sleep(900);
+        const label = `${operation.type} ${afterMs} ms, ${pressed ? "play" : "pause"}`;
+        assert.deepEqual(operations(events), [{ type: "playback.setPlaying", isPlaying: pressed }], label);
+        assert.equal(bridge.getState().playback.isPlaying, pressed, label);
+    }
+});
+
+test("The session's own play and pause aren't shared as Spotify's, also when refused", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    await loadSession(bridge);
+    await sleep(600);
+    events.length = 0;
+    for (const isPlaying of [false, true, false]) {
+        await bridge.applyOperation({ type: "playback.setPlaying", isPlaying });
+        await bridge.applyOperation({ type: "playback.seek", entryId: "session-a", positionMs: 30_000 });
+        await sleep(700);
+    }
+    // Someone's pause just as the user presses pause too.
+    await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: true });
+    await sleep(700);
+    await spotify.act(model => { model.isPaused = true; });
+    await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: false });
+    await sleep(700);
+    assert.deepEqual(operations(events), []);
+    // Spotify doesn't start: that's for the runtime, not the user's pause.
+    for (const resume of [async () => { throw new Error("refused"); }, async () => {}]) {
+        spotify.player.resume = resume;
+        await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: true }).catch(() => {});
+        await sleep(700);
+        assert.deepEqual(operations(events), []);
+    }
+});
+
 test("A song end is an advance; the end of the queue is only a pause", async () => {
     const { bridge, spotify, events } = await loadAdapter();
     await loadSession(bridge, ["a", "b"]);

@@ -587,11 +587,45 @@
         }
     }
 
-    function asRemoteChange(action) {
+    // Whether the session has the current song playing, while a change that
+    // leaves the song alone is applied and just after: { uid, isPlaying }.
+    let sessionPlay = null;
+
+    /**
+     * What Spotify should show after a change, so that the user's own press
+     * of play or pause at that moment stands out. Verified live (2026-12-30):
+     * pressed just before someone's seek arrived, a pause became part of
+     * the baseline unshared, and the session played on. Null when the change
+     * may move to another song, which can stop for a moment by itself.
+     */
+    function sessionPlayAfter(operation) {
+        const uid = readPlayer().current?.uid;
+        if (!baseline || uid == null || uid !== baselineView?.current?.uid) return null;
+        switch (operation?.type) {
+            case "playback.setPlaying":
+                return { uid, isPlaying: Boolean(operation.isPlaying) };
+            case "playback.seek":
+            case "queue.insert":
+            case "queue.move":
+            case "queue.remove":
+                return { uid, isPlaying: baseline.playback.isPlaying };
+            default:
+                return null;
+        }
+    }
+
+    function asRemoteChange(action, operation = null) {
         const run = applyChain.then(async () => {
             applying += 1;
+            const expected = sessionPlayAfter(operation);
+            sessionPlay = null;
             try {
-                return await action();
+                const result = await action();
+                // Refused or timed out: that isn't the user's press.
+                const took = operation?.type !== "playback.setPlaying" ||
+                    readPlayer().isPaused !== operation.isPlaying;
+                sessionPlay = took ? expected : null;
+                return result;
             } finally {
                 applying -= 1;
                 suppressLocalChangesUntil = Date.now() + REMOTE_CHANGE_SUPPRESSION_MS;
@@ -1086,7 +1120,7 @@
             throw new TypeError("Invalid Attune operation");
         }
         const calledAt = Date.now();
-        return asRemoteChange(() => unlessAdvertisement(() => applyOperationNow(operation, calledAt)));
+        return asRemoteChange(() => unlessAdvertisement(() => applyOperationNow(operation, calledAt)), operation);
     }
 
     /**
@@ -1387,6 +1421,12 @@
         try {
             baselineView = readPlayer();
             baseline = stateFromView(baselineView);
+            if (sessionPlay && baselineView.current?.uid === sessionPlay.uid &&
+                baseline.playback.isPlaying !== sessionPlay.isPlaying) {
+                // The user's press: compared, and shared, after the change.
+                baseline = { ...baseline, playback: { ...baseline.playback, isPlaying: sessionPlay.isPlaying } };
+                scheduleEmit();
+            }
         } catch {
             baseline = null;
             baselineView = null;
@@ -1488,6 +1528,7 @@
             rebase();
             return;
         }
+        sessionPlay = null;
         // With repeat on, Spotify's list isn't its queue: compare after.
         if (switchRepeatOff()) return;
 
