@@ -1550,14 +1550,124 @@ test("The session's seek that TIDAL's store lost is corrected, not shared", asyn
     await bridge.applySnapshot(sessionOfTwo());
     await sleep(STORE_EVENT_SETTLE_MS + 300);
     events.length = 0;
-    await bridge.applyOperation({ type: "playback.seek", entryId: "session-current", positionMs: 90_000 });
+    const applied = bridge.applyOperation({ type: "playback.seek", entryId: "session-current", positionMs: 90_000 });
     store.sdk.activePlayer.ahead = { from: 90, at: Date.now() };
-    await sleep(400);
+    await sleep(130);
     store.dispatch({ type: "playbackControls/TIME_UPDATE", payload: 1.5 });
-    await sleep(2_200);
+    await applied;
+    await sleep(2_400);
     const { positionMs, positionCapturedAtMs } = bridge.getState().playback;
     assert.ok(Math.abs(positionMs + Date.now() - positionCapturedAtMs - 92_600) < 1_000, `${positionMs}`);
     assert.deepEqual(operations(events).filter(event => event.data.positionMs > 10_000), []);
+});
+
+test("The session's seek that TIDAL's store takes back at once isn't shared as the user's", async () => {
+    // Seen live (2026-12-30), 1 of 20 seeks: 0.13 s after it the store was
+    // back at the old position. Everyone was sent there for 3.5 s.
+    const { bridge, store, events } = await loadAdapter();
+    await bridge.applySnapshot(sessionOfTwo());
+    await sleep(STORE_EVENT_SETTLE_MS + 300);
+    events.length = 0;
+    const applied = bridge.applyOperation({ type: "playback.seek", entryId: "session-current", positionMs: 5_000 });
+    await sleep(130);
+    store.sdk.activePlayer.ahead = { from: 5.1, at: Date.now() };
+    const old = (await store.getState()).playbackControls.latestCurrentTime;
+    assert.equal(old, 5);
+    store.dispatch({ type: "playbackControls/TIME_UPDATE", payload: 1.6 });
+    await applied;
+    await sleep(1_500);
+    assert.deepEqual(operations(events), []);
+});
+
+/** TIDAL loads for `loads[n]` ms after its nth seek (or PLAY), then goes on. */
+function storeThatLoads(store, type, loads) {
+    const dispatch = store.dispatch;
+    const seeks = [];
+    let timer = null;
+    store.dispatch = action => {
+        if (action?.type === "playbackControls/SEEK") seeks.push(action.payload);
+        if (action?.type !== type || store.getState().playbackControls.prefilled) return dispatch(action);
+        const ms = loads.shift() ?? 60;
+        clearTimeout(timer);
+        if (type === "playbackControls/PLAY") {
+            timer = setTimeout(() => dispatch(action), ms);
+            return undefined;
+        }
+        const result = dispatch(action);
+        dispatch({ type: "test/SET_PLAYBACK", payload: { playbackState: "STALLED", desiredPlaybackState: "PLAYING" } });
+        timer = setTimeout(() => dispatch({
+            type: "test/SET_PLAYBACK",
+            payload: { playbackState: "PLAYING", latestCurrentTimeSyncTimestamp: Date.now() },
+        }), ms);
+        return result;
+    };
+    return seeks;
+}
+
+const livePositionOf = bridge => {
+    const { positionMs, positionCapturedAtMs } = bridge.getState().playback;
+    return positionMs + Date.now() - positionCapturedAtMs;
+};
+
+test("TIDAL lines up again after a seek it had to load", async () => {
+    const store = createStore();
+    const { bridge, events } = await loadAdapter({ store });
+    await bridge.applySnapshot(sessionOfTwo());
+    await sleep(STORE_EVENT_SETTLE_MS + 300);
+    events.length = 0;
+    const seeks = storeThatLoads(store, "playbackControls/SEEK", [700]);
+    const at = Date.now();
+    await bridge.applyOperation({ type: "playback.seek", entryId: "session-current", positionMs: 90_000 });
+    await sleep(600);
+    const behind = 90_000 + Date.now() - at - livePositionOf(bridge);
+    assert.ok(Math.abs(behind) <= 300, `${behind} ms behind`);
+    assert.equal(seeks.length, 2);
+    assert.deepEqual(operations(events), []);
+});
+
+test("TIDAL lines up after a late start, and leaves one in time alone", async () => {
+    for (const [ms, corrections] of [[700, 1], [50, 0]]) {
+        const store = createStore();
+        const { bridge, events } = await loadAdapter({ store });
+        await bridge.applySnapshot(sessionOfTwo());
+        await sleep(STORE_EVENT_SETTLE_MS + 300);
+        await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: false });
+        await sleep(STORE_EVENT_SETTLE_MS + 300);
+        events.length = 0;
+        const { positionMs } = bridge.getState().playback;
+        const seeks = storeThatLoads(store, "playbackControls/PLAY", [ms]);
+        const at = Date.now();
+        await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: true });
+        const behind = positionMs + Date.now() - at - livePositionOf(bridge);
+        assert.ok(Math.abs(behind) <= 300, `${behind} ms behind`);
+        // The first puts the player where it was paused.
+        assert.equal(seeks.length, 1 + corrections);
+        await sleep(STORE_EVENT_SETTLE_MS + 300);
+        assert.deepEqual(operations(events), []);
+    }
+});
+
+test("What the user does in TIDAL while it lines up is shared", async () => {
+    for (const [action, expected] of [
+        [{ type: "playbackControls/PAUSE" }, { type: "playback.setPlaying", isPlaying: false }],
+        [{ type: "playbackControls/SEEK", payload: 60 }, { type: "playback.seek" }],
+    ]) {
+        const store = createStore();
+        const { bridge, events } = await loadAdapter({ store });
+        await bridge.applySnapshot(sessionOfTwo());
+        await sleep(STORE_EVENT_SETTLE_MS + 300);
+        events.length = 0;
+        const applied = bridge.applyOperation({ type: "playback.seek", entryId: "session-current", positionMs: 90_000 });
+        await sleep(200);
+        store.dispatch(action);
+        await applied;
+        await sleep(1_000);
+        const [{ data: shared }, ...others] = operations(events);
+        assert.equal(shared.type, expected.type);
+        if (expected.type === "playback.seek") assert.ok(Math.abs(shared.positionMs - 60_300) < 900, `${shared.positionMs}`);
+        else assert.equal(shared.isPlaying, false);
+        assert.deepEqual(others, []);
+    }
 });
 
 // A hidden, paused page: its timers come a minute late, a worker's on time.

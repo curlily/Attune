@@ -1068,6 +1068,9 @@
     // isn't taken for the user's. Verified live: TIDAL writes the new
     // position only once the player has sought, up to a second later.
     const OWN_SEEK_MEMORY_MS = 5_000;
+    // TIDAL's store can take a seek back (see `noteStorePosition`), after
+    // 60-130 ms; a user seeking back takes longer.
+    const BOUNCE_MS = 500;
     let ownSeek = null;
 
     function seek(positionMs, { own = true } = {}) {
@@ -1075,7 +1078,8 @@
             throw new TypeError("positionMs must be a non-negative number");
         }
         if (own) {
-            ownSeek = { positionMs, at: Date.now() };
+            const fromMs = store ? livePositionMs(getPlayback(store.getState())) : null;
+            ownSeek = { positionMs, fromMs, at: Date.now() };
             // While it plays the player seeks at once.
             if (store?.getState()?.playbackControls?.playbackState !== "PLAYING") {
                 jumpTargets = [...jumpTargets.slice(-19), positionMs];
@@ -1095,6 +1099,96 @@
             playback.positionMs <= ownSeek.positionMs + playedSince + TRACK_HOLD_TOLERANCE_MS;
     }
 
+    /**
+     * Whether TIDAL is back where it was before Attune's last seek, too soon
+     * for the user to have done it. Verified live (2026-12-30): 1 of 20
+     * seeks of the session's was sent back to everyone this way.
+     */
+    function isOwnSeekTakenBack(playback) {
+        if (ownSeek?.fromMs == null) return false;
+        const since = playback.positionCapturedAtMs - ownSeek.at;
+        if (since > BOUNCE_MS || Date.now() - ownSeek.at > OWN_SEEK_MEMORY_MS) return false;
+        const expected = ownSeek.fromMs + (playback.isPlaying ? since : 0);
+        return Math.abs(playback.positionMs - expected) <= TRACK_HOLD_TOLERANCE_MS;
+    }
+
+    // What is left once a song plays is corrected if it is more than this.
+    const FINE_TOLERANCE_MS = 300;
+    const FINE_SETTLE_MS = 250;
+    const FINE_TRIES = 3;
+    const FINE_TIMEOUT_MS = 3_000;
+
+    /**
+     * Line a playing song up with `target()`, in ms.
+     *
+     * Verified live (2026-12-30): TIDAL loads for 0.05-1 s after a start or
+     * a seek, and was behind by that much for the rest of the song: within
+     * the hold's tolerance and the runtime's.
+     *
+     * Ends when the user does something. Resolves to TIDAL's state before
+     * that if they paused, else null (their seek: see `keepSuppressedSeek`).
+     */
+    async function lineUp(target) {
+        const productIdOf = state => String(state?.playbackControls?.mediaProduct?.productId);
+        const productId = productIdOf(store?.getState());
+        const change = remoteChanges;
+        let aimed = { positionMs: target(), at: Date.now() };
+        let leadMs = 0;
+        let playing = store?.getState();
+        for (let tries = 0; ; tries += 1) {
+            // Where the player is, once it moves. It updates its position
+            // only every 0.1-0.3 s, so the reading furthest on is the best.
+            let movedFrom = null;
+            let ahead = -Infinity; // position minus time
+            const deadline = Date.now() + FINE_TIMEOUT_MS;
+            for (;;) {
+                const state = store?.getState();
+                if (!state || remoteChanges !== change || userSeek || productIdOf(state) !== productId) return null;
+                if (!isPlaying(state.playbackControls)) return playing;
+                playing = state;
+                const now = Date.now();
+                const position = actualPositionMs(state);
+                const arrived = position >= aimed.positionMs - TRACK_HOLD_TOLERANCE_MS &&
+                    position <= aimed.positionMs + (now - aimed.at) + TRACK_HOLD_TOLERANCE_MS;
+                if (state.playbackControls.playbackState !== "PLAYING") {
+                    movedFrom = null;
+                    ahead = -Infinity;
+                } else if (arrived) {
+                    movedFrom ??= position;
+                    ahead = Math.max(ahead, position - now);
+                    if (position - movedFrom >= FINE_SETTLE_MS) break;
+                } else if (movedFrom != null) {
+                    return null; // the user's seek
+                }
+                if (now >= deadline) return null; // the runtime catches up
+                await new Promise(resolve => setTimeout(resolve, TRACK_START_POLL_MS));
+            }
+            const behind = target() - (ahead + Date.now());
+            if (Math.abs(behind) <= FINE_TOLERANCE_MS || tries >= FINE_TRIES) break;
+            if (tries > 0) leadMs += behind;
+            const wanted = Math.max(0, target() + leadMs);
+            const seconds = Number(getMediaItem(store.getState(), productId)?.duration);
+            if (seconds > 0 && wanted > seconds * 1000 - TRACK_HOLD_TOLERANCE_MS) break; // it is ending
+            seek(wanted);
+            setRemoteMutationWindow();
+            aimed = { positionMs: wanted, at: Date.now() };
+        }
+        const state = store.getState();
+        const position = actualPositionMs(state);
+        if (Math.abs(position - livePositionMs(getPlayback(state))) > TRACK_HOLD_TOLERANCE_MS) {
+            dispatch("playbackControls/TIME_UPDATE", position / 1000);
+        }
+        return null;
+    }
+
+    /** `lineUp` within a remote change: a pause meanwhile is the user's. */
+    async function lineUpInChange(target) {
+        const before = await lineUp(target);
+        if (!before || !store) return;
+        // Only the playback, as the queue may have changed on our side.
+        takenOverFrom = { ...store.getState(), playbackControls: before.playbackControls };
+    }
+
     /** Seek, and wait (at most 1.5 s) until TIDAL reports the new position. */
     async function seekAndWait(positionMs) {
         seek(positionMs);
@@ -1104,6 +1198,9 @@
             const target = positionMs + (now.isPlaying ? Date.now() - at : 0);
             return Math.abs(livePositionMs(now) - target) <= TRACK_HOLD_TOLERANCE_MS;
         }, 1_500);
+        if (store && getPlayback(store.getState()).isPlaying) {
+            await lineUpInChange(() => positionMs + Date.now() - at);
+        }
     }
 
     async function playTrack(track) {
@@ -1182,8 +1279,8 @@
         const lost = state => !isCurrentElement(state, current);
         const load = async results => {
             writeQueue(results);
-            if (!playback) return;
-            await startLoadedTrack(current.productId, playback, calledAt, {
+            if (!playback) return null;
+            const target = await startLoadedTrack(current.productId, playback, calledAt, {
                 lost,
                 reload: () => writeQueue(results),
             });
@@ -1191,6 +1288,7 @@
             if (!lost(state) && playsAnother(state, current.productId)) {
                 throw new Error("TIDAL's player stayed on another song");
             }
+            return target;
         };
         // With the songs behind it that TIDAL has already. Verified live
         // (2026-12-30): a song that ended while the queue was only the
@@ -1198,8 +1296,11 @@
         const loadedAlready = orderedEntries.slice(1)
             .filter(entry => known.has(entry.entryId))
             .map(entry => ({ entry, productId: known.get(entry.entryId) }));
-        await load([current, ...loadedAlready]);
+        const target = await load([current, ...loadedAlready]);
         const started = store.getState();
+        // Beside the lookups; it doesn't touch the queue.
+        const linedUp = target && !lost(started) ? lineUp(target) : null;
+        linedUp?.catch(() => {}); // awaited below
 
         const upcoming = await lookups;
         const failures = upcoming.filter(result => result.error);
@@ -1223,6 +1324,8 @@
             takenOverFrom = started;
         } else {
             appendUpcoming(current, playable);
+            const before = await linedUp;
+            if (before) takenOverFrom = { ...store.getState(), playbackControls: before.playbackControls };
         }
 
         return {
@@ -1399,6 +1502,9 @@
      * `lost(state)`: the track is no longer TIDAL's current one; give up.
      * `reload()`: write the queue again when the player went elsewhere.
      * `playAsked`: TIDAL has its PLAY already; a second would start it over.
+     *
+     * Resolves to where the song should be, as a function, once it plays
+     * there (to about a second: see `lineUp`), else to null.
      */
     async function startLoadedTrack(
         productId, playback, calledAt,
@@ -1564,20 +1670,19 @@
         if (!wantPlaying && store && loaded(store.getState()) && !storeHolds(store.getState())) {
             dispatch("playbackControls/TIME_UPDATE", target() / 1000);
         }
-        if (!store || !loaded(store.getState())) return;
+        if (!store || !loaded(store.getState())) return null;
         // The position is Attune's from here on, not left over from the song
         // before. Verified live (2026-12-30): 3:25 right after a load read as 0.
         activeTrackStartedAt = null;
         if (hasPlayed) jumpTargets = [];
         loadedPaused = wantPlaying ? null : { productId: String(productId), positionMs: target() };
+        return wantPlaying && !userSeek && isPlaying(store.getState().playbackControls) ? target : null;
     }
 
     // The song Attune loaded paused and that hasn't played since.
     let loadedPaused = null;
     const POSITION_CHECK_MS = 700;
     const POSITION_JUMP_MS = 2_000;
-    // The bounces seen took 60-130 ms; a user seeking back takes longer.
-    const BOUNCE_MS = 500;
     const BOUNCE_MEMORY_MS = 5_000;
     let positionTimer = null;
     let storePosition = null; // as last seen, with its song and time
@@ -1722,7 +1827,7 @@
         const now = Date.now();
         const stopped = state =>
             String(state?.playbackControls?.mediaProduct?.productId) !== productId || !isPlaying(state.playbackControls);
-        await startLoadedTrack(
+        const target = await startLoadedTrack(
             productId,
             { isPlaying: true, positionMs, positionCapturedAtMs: now },
             now,
@@ -1731,7 +1836,11 @@
         if (!store || remoteChanges !== change) return;
         const state = store.getState();
         rebaseLocalChanges();
-        if (!stopped(state)) return shareUserSeek();
+        if (!stopped(state)) {
+            shareUserSeek();
+            if (target) await lineUp(target);
+            return;
+        }
         userSeek = null;
         // Paused or skipped meanwhile: that is the user's, so share it.
         previousStoreState = pressed;
@@ -2072,7 +2181,12 @@
                     const positionMs = getPlayback(state).positionMs;
                     alignPlayerBeforePlay();
                     const now = Date.now();
-                    await startLoadedTrack(productId, { isPlaying: true, positionMs, positionCapturedAtMs: now }, now);
+                    const target = await startLoadedTrack(
+                        productId,
+                        { isPlaying: true, positionMs, positionCapturedAtMs: now },
+                        now,
+                    );
+                    if (target) await lineUpInChange(target);
                 } else {
                     setPlaying(Boolean(operation.isPlaying));
                 }
@@ -2204,7 +2318,7 @@
         // the old position, verified live) there is nothing to seek.
         if (after.currentEntryId == null) return false;
         if (before.currentEntryId !== after.currentEntryId) return false;
-        if (isOwnSeek(after.playback)) return false;
+        if (isOwnSeek(after.playback) || isOwnSeekTakenBack(after.playback)) return false;
         if (before.playback.isPlaying !== after.playback.isPlaying) return false;
         if (after.playback.positionMs <= TRACK_START_POSITION_MS &&
             Date.now() - activeTrackChangedAt < TRACK_START_GRACE_MS) {
