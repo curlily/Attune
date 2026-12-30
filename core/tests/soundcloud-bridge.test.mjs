@@ -568,6 +568,45 @@ test("An empty session queue clears the page's queue", () => withAdapter(async (
     assert.equal(bridge.getState().playback.isPlaying, false);
 }));
 
+test("A pause or play pressed in SoundCloud around someone else's change is shared", () => withAdapter(async ({ bridge, page, events }) => {
+    // Seen live (2026-12-30) in Spotify, Deezer, SoundCloud and YouTube
+    // Music: a pause just before someone's seek was lost.
+    const seek = { type: "playback.seek", entryId: "session-a", positionMs: 60_000 };
+    const press = playing => (playing ? page.pm.playCurrent() : page.pm.pauseCurrent());
+    for (const [playing, operation, afterMs] of [
+        [true, seek, -80], [true, seek, 150], [false, seek, -80],
+        [true, { type: "queue.remove", entryId: "session-c" }, -80],
+        // Pressed again right after someone else's pause.
+        [true, { type: "playback.setPlaying", isPlaying: false }, 150],
+    ]) {
+        await loadSession(bridge, ["a", "b", "c"], playback(playing, 5_000));
+        await settle();
+        events.length = 0;
+        const pressed = operation.type === "playback.setPlaying" ? !operation.isPlaying : !playing;
+        if (afterMs < 0) {
+            press(pressed);
+            await sleep(-afterMs);
+            await bridge.applyOperation(operation);
+        } else {
+            await bridge.applyOperation(operation);
+            await sleep(afterMs);
+            press(pressed);
+        }
+        await sleep(1_300);
+        const label = `${operation.type} ${afterMs} ms, ${pressed ? "play" : "pause"}`;
+        assert.deepEqual(operations(events), [{ type: "playback.setPlaying", isPlaying: pressed }], label);
+        assert.equal(bridge.getState().playback.isPlaying, pressed, label);
+    }
+    // The session's own aren't the user's.
+    events.length = 0;
+    for (const isPlaying of [true, false, true]) {
+        await bridge.applyOperation({ type: "playback.setPlaying", isPlaying });
+        await bridge.applyOperation({ type: "playback.seek", entryId: "session-a", positionMs: 30_000 });
+        await settle();
+    }
+    assert.deepEqual(operations(events), []);
+}));
+
 test("SoundCloud publishes local changes but not the effects of a remote apply", () => withAdapter(async ({ bridge, page, events }) => {
     await loadSession(bridge, ["a", "b"]);
     await bridge.applyOperation({ type: "playback.seek", entryId: "session-a", positionMs: 20_000 });

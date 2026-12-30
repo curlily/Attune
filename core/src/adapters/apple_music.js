@@ -434,15 +434,71 @@
     let suppressLocalChangesUntil = 0;
     let applyChain = Promise.resolve();
 
+    // Whether the session has the current song playing, while a change that
+    // leaves the song alone is applied and just after: { entryId, isPlaying }.
+    let sessionPlay = null;
+
+    /**
+     * What the player should show after a change, so that the user's own
+     * press of play or pause at that moment stands out. Verified live
+     * (2026-12-30): pressed just before someone's seek arrived, a pause
+     * became part of the baseline unshared, and the session played on. Null
+     * when the change may move to another song, which can stop by itself.
+     */
+    function sessionPlayAfter(operation) {
+        const entryId = baseline?.currentEntryId;
+        if (!operation || entryId == null) return null;
+        try {
+            if (getState().currentEntryId !== entryId) return null;
+        } catch {
+            return null;
+        }
+        switch (operation.type) {
+            case "playback.setPlaying":
+                return { entryId, isPlaying: Boolean(operation.isPlaying) };
+            case "playback.seek":
+            case "queue.insert":
+            case "queue.move":
+            case "queue.remove":
+                return { entryId, isPlaying: baseline.playback.isPlaying };
+            default:
+                return null;
+        }
+    }
+
+    /** Leave the user's press out of the baseline: it is shared after the change. */
+    function keepSessionPlay() {
+        if (!sessionPlay || baseline?.currentEntryId !== sessionPlay.entryId ||
+            baseline.playback.isPlaying === sessionPlay.isPlaying) {
+            return;
+        }
+        baseline = { ...baseline, playback: { ...baseline.playback, isPlaying: sessionPlay.isPlaying } };
+        scheduleEmit();
+    }
+
+    /** Not if a play or pause was refused or timed out: that isn't the user's press. */
+    function tookEffect(operation) {
+        if (operation.type !== "playback.setPlaying") return true;
+        try {
+            return getState().playback.isPlaying === Boolean(operation.isPlaying);
+        } catch {
+            return false;
+        }
+    }
+
     /**
      * Run `action` as a remote change: nothing the page does meanwhile is
      * reported as the user's doing. Remote changes run one after another.
      */
-    function asRemoteChange(action) {
+    function asRemoteChange(action, operation = null) {
         const run = applyChain.then(async () => {
             applying += 1;
+            sessionPlay = null;
             try {
-                return await action();
+                const expected = sessionPlayAfter(operation);
+                const result = await action();
+                if (expected && tookEffect(operation)) sessionPlay = expected;
+                return result;
             } finally {
                 applying -= 1;
                 suppressLocalChangesUntil = Date.now() + REMOTE_CHANGE_SUPPRESSION_MS;
@@ -936,7 +992,7 @@
             throw new TypeError("Invalid Attune operation");
         }
         const calledAt = Date.now();
-        return asRemoteChange(() => applyOperationNow(operation, calledAt));
+        return asRemoteChange(() => applyOperationNow(operation, calledAt), operation);
     }
 
     async function applyOperationNow(operation, calledAt) {
@@ -1236,6 +1292,7 @@
             const queue = readQueue();
             baseline = stateFromQueue(queue);
             baselineSettled = !trackLoading(queue);
+            keepSessionPlay();
         } catch {
             baseline = null;
             baselineSettled = false;
@@ -1311,6 +1368,7 @@
         const active = previewsOnly();
         if (active === interrupted) return active;
         interrupted = active;
+        sessionPlay = null;
         sendEvent("Interruption", { active, reason: "preview" });
         if (!active) rebase();
         return active;
@@ -1329,6 +1387,7 @@
             rebase();
             return;
         }
+        sessionPlay = null;
 
         // MusicKit's own autoplay took over after the session's last song:
         // not the session's. Pause it once, report nothing, and let the

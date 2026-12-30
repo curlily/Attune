@@ -599,8 +599,13 @@
      * may move to another song, which can stop for a moment by itself.
      */
     function sessionPlayAfter(operation) {
-        const uid = readPlayer().current?.uid;
-        if (!baseline || uid == null || uid !== baselineView?.current?.uid) return null;
+        let uid;
+        try {
+            uid = readPlayer().current?.uid;
+        } catch {
+            return null;
+        }
+        if (!operation || !baseline || uid == null || uid !== baselineView?.current?.uid) return null;
         switch (operation?.type) {
             case "playback.setPlaying":
                 return { uid, isPlaying: Boolean(operation.isPlaying) };
@@ -614,17 +619,24 @@
         }
     }
 
+    /** Not if a play or pause was refused or timed out: that isn't the user's press. */
+    function tookEffect(operation) {
+        if (operation.type !== "playback.setPlaying") return true;
+        try {
+            return (!readPlayer().isPaused) === Boolean(operation.isPlaying);
+        } catch {
+            return false;
+        }
+    }
+
     function asRemoteChange(action, operation = null) {
         const run = applyChain.then(async () => {
             applying += 1;
-            const expected = sessionPlayAfter(operation);
             sessionPlay = null;
             try {
+                const expected = sessionPlayAfter(operation);
                 const result = await action();
-                // Refused or timed out: that isn't the user's press.
-                const took = operation?.type !== "playback.setPlaying" ||
-                    readPlayer().isPaused !== operation.isPlaying;
-                sessionPlay = took ? expected : null;
+                if (expected && tookEffect(operation)) sessionPlay = expected;
                 return result;
             } finally {
                 applying -= 1;
@@ -1502,6 +1514,7 @@
 
     function reportInterruption(active) {
         interrupted = active;
+        sessionPlay = null; // the advertisement's doing from here on
         sendEvent("Interruption", { active, reason: "advertisement" });
     }
 
