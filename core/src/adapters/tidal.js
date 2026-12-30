@@ -1771,7 +1771,9 @@
      * start was settled, a seek was dropped, and undone 3 s later.
      */
     function keepSuppressedSeek(beforeReduxState, afterReduxState) {
-        const settling = Date.now() < suppressLocalChangesUntil;
+        // Paused by the session in between, it isn't compared further on.
+        const settling = Date.now() < suppressLocalChangesUntil ||
+            (sessionPause && getPlayback(beforeReduxState).isPlaying && !getPlayback(afterReduxState).isPlaying);
         if (holds > 0 || !(applying > 0 || settling) || !beforeReduxState || !afterReduxState) return;
         if (trackReferenceOf(beforeReduxState) !== trackReferenceOf(afterReduxState)) return;
         let before;
@@ -1782,11 +1784,76 @@
         } catch {
             return;
         }
-        if (!after.playback.isPlaying || after.playback.positionMs <= TRACK_START_POSITION_MS) return;
-        if (!positionWasSought(before, after)) return;
+        if (after.playback.positionMs <= TRACK_START_POSITION_MS) return;
+        if (!(after.playback.isPlaying ? positionWasSought(before, after) : wasSoughtInPause(after.playback))) return;
+        if (after.playback.isPlaying) noteUserSeek(before.playback);
+        else sessionPause.sought = true;
         userSeek = { productId: String(afterReduxState.playbackControls.mediaProduct?.productId) };
         // Otherwise shared once the change is applied.
         if (applying === 0) setTimeout(shareUserSeek, REMOTE_CHANGE_SUPPRESSION_MS);
+    }
+
+    const SESSION_PAUSE_MEMORY_MS = 3_000;
+    // The runtime moves TIDAL right after a pause.
+    const OUTDATED_POSITION_MS = 1_000;
+    // The user's last seek while playing: when, and the playback before it.
+    let latestUserSeek = null;
+    // The session's last pause: where TIDAL was then, and whether the user
+    // sought around it.
+    let sessionPause = null;
+
+    /**
+     * Pause for the session, without losing a seek the user just made.
+     *
+     * Verified live (2026-12-30): of real clicks on TIDAL's bar from 0.2 s
+     * before the pause came to 0.3 s after it, all were lost. The store goes
+     * back to its last sync point on PAUSE, so the runtime then always moves
+     * TIDAL to where the session paused, and that undid the seek.
+     */
+    function pauseForSession() {
+        const state = store.getState();
+        keepSuppressedSeek(previousStoreState, state);
+        previousStoreState = state;
+        const soughtBefore = latestUserSeek && Date.now() - latestUserSeek.at < OUTDATED_POSITION_MS;
+        sessionPause = {
+            at: Date.now(),
+            productId: String(state?.playbackControls?.mediaProduct?.productId),
+            // Without the user's seek: the session may not know it yet.
+            positionMs: livePositionMs(soughtBefore ? latestUserSeek.from : getPlayback(state)),
+            syncedAt: state?.playbackControls?.latestCurrentTimeSyncTimestamp,
+            sought: Boolean(soughtBefore),
+        };
+        setPlaying(false);
+    }
+
+    function noteUserSeek(from) {
+        latestUserSeek = { at: Date.now(), from };
+    }
+
+    /**
+     * Whether the runtime moves TIDAL to where the session paused, not
+     * knowing the user's seek yet. Once per pause: others may seek too.
+     */
+    function isOutdatedPausePosition(positionMs) {
+        // The seek may have come since the pause was applied.
+        keepSuppressedSeek(previousStoreState, store.getState());
+        if (!sessionPause?.sought || Date.now() - sessionPause.at > OUTDATED_POSITION_MS) return false;
+        if (Math.abs(positionMs - sessionPause.positionMs) > 1_200) return false;
+        sessionPause.sought = false;
+        sessionPause.at = -Infinity;
+        return true;
+    }
+
+    /** Whether the user sought since the session's pause. */
+    function wasSoughtInPause(playback) {
+        const pause = sessionPause;
+        const controls = store?.getState()?.playbackControls;
+        return Boolean(pause) && !pause.sought && Date.now() - pause.at < SESSION_PAUSE_MEMORY_MS &&
+            String(controls?.mediaProduct?.productId) === pause.productId &&
+            // Else it is still from before the pause.
+            controls.latestCurrentTimeSyncTimestamp !== pause.syncedAt &&
+            !isOwnSeek(playback) && !isOwnSeekTakenBack(playback) &&
+            Math.abs(playback.positionMs - pause.positionMs) > 1_200;
     }
 
     // Counts the session's changes, to notice a new one.
@@ -2167,6 +2234,7 @@
                 if (operation.entryId !== state.currentEntryId) {
                     throw new Error("Cannot seek a track that is not currently playing");
                 }
+                if (isOutdatedPausePosition(operation.positionMs)) return { unavailableEntryIds: [] };
                 await seekAndWait(operation.positionMs);
                 return { unavailableEntryIds: [] };
             }
@@ -2187,6 +2255,8 @@
                         now,
                     );
                     if (target) await lineUpInChange(target);
+                } else if (!operation.isPlaying && !paused) {
+                    pauseForSession();
                 } else {
                     setPlaying(Boolean(operation.isPlaying));
                 }
@@ -2401,6 +2471,7 @@
         }
 
         if (positionWasSought(before, after)) {
+            noteUserSeek(before.playback);
             sendOperation({
                 type: "playback.seek",
                 entryId: after.currentEntryId,

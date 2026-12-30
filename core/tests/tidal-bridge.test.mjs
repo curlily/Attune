@@ -1670,6 +1670,78 @@ test("What the user does in TIDAL while it lines up is shared", async () => {
     }
 });
 
+/** Like TIDAL's, the store says where it last synced once paused, until a seek. */
+function storeThatPausesBehind(store) {
+    const { dispatch } = store;
+    store.dispatch = action => {
+        const { latestCurrentTime, latestCurrentTimeSyncTimestamp } = store.getState().playbackControls;
+        const result = dispatch(action);
+        if (action?.type === "playbackControls/PAUSE") {
+            dispatch({ type: "test/SET_PLAYBACK", payload: { latestCurrentTime, latestCurrentTimeSyncTimestamp } });
+        }
+        return result;
+    };
+}
+
+/** The session pauses as its runtime does it: then to where it paused. */
+async function pauseLikeTheRuntime(bridge) {
+    const pausedAt = livePositionOf(bridge);
+    await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: false });
+    await bridge.applyOperation({ type: "playback.seek", entryId: "session-current", positionMs: pausedAt });
+    return pausedAt;
+}
+
+test("A seek in TIDAL just before or after someone else's pause is kept and shared", async () => {
+    // Seen live (2026-12-30): lost in 5 of 5, up to 0.2 s before the pause
+    // came and up to 0.3 s after it.
+    for (const afterMs of [-400, -120, -10, 5, 100, 250, 400]) {
+        const store = createStore();
+        const { bridge, events } = await loadAdapter({ store });
+        storeThatPausesBehind(store);
+        await bridge.applySnapshot(sessionOfTwo());
+        await sleep(2_000);
+        events.length = 0;
+        const click = () => store.dispatch({ type: "playbackControls/SEEK", payload: 90 });
+        if (afterMs < 0) {
+            click();
+            await sleep(-afterMs);
+            await pauseLikeTheRuntime(bridge);
+        } else {
+            const pausing = pauseLikeTheRuntime(bridge);
+            await sleep(afterMs);
+            click();
+            await pausing;
+        }
+        await sleep(1_200);
+        const { isPlaying, positionMs } = bridge.getState().playback;
+        const shared = operations(events).map(event => event.data).filter(op => op.type !== "playback.setPlaying");
+        assert.equal(isPlaying, false);
+        assert.deepEqual(shared.map(op => op.type), ["playback.seek"], `${afterMs} ms: ${JSON.stringify(shared)}`);
+        assert.ok(Math.abs(shared[0].positionMs - 90_000) < 700, `${afterMs} ms: ${shared[0].positionMs}`);
+        // Sought well before the pause, the session's position has it.
+        assert.ok(Math.abs(positionMs - 90_000) < 700, `${afterMs} ms: TIDAL at ${positionMs}`);
+    }
+});
+
+test("Someone else's pause and seeks alone aren't shared as TIDAL's", async () => {
+    const store = createStore();
+    const { bridge, events } = await loadAdapter({ store });
+    storeThatPausesBehind(store);
+    await bridge.applySnapshot(sessionOfTwo());
+    await sleep(2_500);
+    events.length = 0;
+    const pausedAt = await pauseLikeTheRuntime(bridge);
+    await sleep(1_000);
+    assert.ok(Math.abs(bridge.getState().playback.positionMs - pausedAt) < 300);
+    await bridge.applyOperation({ type: "playback.seek", entryId: "session-current", positionMs: 90_000 });
+    await sleep(600);
+    // Back to where it paused, soon after.
+    await bridge.applyOperation({ type: "playback.seek", entryId: "session-current", positionMs: pausedAt });
+    await sleep(600);
+    assert.ok(Math.abs(bridge.getState().playback.positionMs - pausedAt) < 300);
+    assert.deepEqual(operations(events), []);
+});
+
 // A hidden, paused page: its timers come a minute late, a worker's on time.
 // Like a browser's, they only work when called on the window.
 function hiddenPage({ Worker, lateMs = 60_000 }) {
