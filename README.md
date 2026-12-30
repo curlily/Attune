@@ -3,8 +3,8 @@
 # Attune
 
 Listen together across music services. Everyone keeps their own music app (TIDAL,
-Spotify, YouTube Music, Apple Music or SoundCloud), and Attune keeps you all on the
-same song at the same moment. Play, pause, seek, skip or change the queue in your app,
+Spotify, Deezer, YouTube Music, Apple Music or SoundCloud), and Attune keeps you all on
+the same song at the same moment. Play, pause, seek, skip or change the queue in your app,
 and it happens for everyone.
 
 Free, no account, no tracking. For Windows 10 and 11.
@@ -31,6 +31,7 @@ Attune then lives in the tray and offers new versions itself.
 | Service | Where it plays | Good to know |
 |---|---|---|
 | TIDAL, Spotify | Their desktop apps | If the app is already open, Attune restarts it once to connect. |
+| Deezer | Its desktop app | Sign in there first. If it's already open, Attune restarts it once to connect, and it loses its queue. After an ad, you catch up with the session. |
 | YouTube Music | A browser window of its own | Works signed out. After an ad, you catch up with the session. |
 | Apple Music | A browser window of its own | Full songs need a subscription. With previews only, you step out. The Microsoft Store app can't be used. |
 | SoundCloud | A browser window of its own | Songs that need Go+ are left out on a free account. After an ad, you catch up with the session. |
