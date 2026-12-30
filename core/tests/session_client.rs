@@ -350,6 +350,33 @@ async fn duplicates_are_ignored_and_gaps_reported() {
 }
 
 #[tokio::test]
+async fn an_own_change_confirmed_too_late_is_reported_as_missed() {
+    // Seen live (2026-12-30): the late confirmation was dropped, and every
+    // later change waited for it.
+    let server = TestServer::start().await;
+    let (a, mut a_start, b, _b_start) = pair(&server).await;
+
+    server.hold("a");
+    let late = a.submit_operation(pause(), 0).await;
+    assert!(matches!(late, Err(Error::Timeout { .. })), "{late:?}");
+    server.release("a");
+    wait_for(&mut a_start.events, |e| {
+        matches!(e, SessionEvent::SequenceGap { .. })
+    })
+    .await;
+
+    assert_eq!(a.request_snapshot().await.expect("snapshot").revision, 1);
+    b.submit_operation(Op::PlaybackSetPlaying { is_playing: true }, 1)
+        .await
+        .expect("submit 2");
+    let event = wait_for(&mut a_start.events, is_remote).await;
+    assert!(matches!(
+        event,
+        SessionEvent::RemoteOperation { sequence: 2, .. }
+    ));
+}
+
+#[tokio::test]
 async fn snapshot_request_resets_the_sequence_after_a_gap() {
     let server = TestServer::start().await;
     let (a, _a_start, b, mut b_start) = pair(&server).await;

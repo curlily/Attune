@@ -43,11 +43,19 @@ struct Inner {
     connections: HashMap<u64, Connection>,
     received: Vec<(String, ClientMessage)>,
     next_connection: u64,
+    /// Clients whose messages are kept back, with those messages.
+    held: Mutex<HashMap<String, Vec<Message>>>,
 }
 
 impl Inner {
     fn send_to(&self, connection: &Connection, message: &ServerMessage) {
         let text = serde_json::to_string(message).expect("serialize server message");
+        if let Some((_, client)) = &connection.bound
+            && let Some(held) = self.held.lock().expect("held").get_mut(client)
+        {
+            held.push(Message::text(text));
+            return;
+        }
         let _ = connection.outgoing.send(Message::text(text));
     }
 
@@ -237,6 +245,26 @@ impl TestServer {
         for (_, connection) in inner.connections.drain() {
             for task in connection.tasks {
                 task.abort();
+            }
+        }
+    }
+
+    /// Keep back everything for `client_id`, as on a stalled connection.
+    pub fn hold(&self, client_id: &str) {
+        let inner = self.lock();
+        let mut held = inner.held.lock().expect("held");
+        held.insert(client_id.to_owned(), Vec::new());
+    }
+
+    /// Deliver what was kept back, and everything from now on.
+    pub fn release(&self, client_id: &str) {
+        let inner = self.lock();
+        let held = inner.held.lock().expect("held").remove(client_id);
+        for connection in inner.connections.values() {
+            if connection.bound.as_ref().is_some_and(|b| b.1 == client_id) {
+                for message in held.iter().flatten() {
+                    let _ = connection.outgoing.send(message.clone());
+                }
             }
         }
     }

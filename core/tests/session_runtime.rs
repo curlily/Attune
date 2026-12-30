@@ -1517,6 +1517,40 @@ async fn repeat_one_restarts_the_song_instead_of_moving_on() {
 }
 
 #[tokio::test]
+async fn a_repeated_song_that_ends_in_two_apps_at_once_starts_over_once() {
+    let s = hosted_session(near_the_end(&["s1", "s2", "s3"]), false).await;
+    sync_is(&s.b, SyncState::Synced).await;
+    s.a.edit_queue(QueueEdit::Repeat(RepeatMode::One))
+        .await
+        .expect("repeat");
+    eventually("B sees repeat", || s.b.status().repeat == RepeatMode::One).await;
+    s.a_provider.local(advance("s2"));
+    eventually("the session restarted s1", || {
+        s.b.status().playback.position_ms < 5_000
+            && s.b.status().sync == SyncState::Synced
+            && s.b_provider.snapshot().playback.position_ms < 5_000
+    })
+    .await;
+
+    // B's app had reached the end too; its report's turn comes only now,
+    // with the song loaded again.
+    let _ = s
+        .b_provider
+        .events
+        .send(BridgeEvent::Operation(advance("s2")));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(s.a_provider.current().as_deref(), Some("s1"));
+    assert_eq!(s.b_provider.current().as_deref(), Some("s1"));
+
+    // A real Next right after is one.
+    s.b_provider.local(advance("s2"));
+    eventually("A follows B's Next", || {
+        s.a_provider.current().as_deref() == Some("s2")
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn a_repeat_press_in_the_music_app_turns_the_sessions_repeat_on_and_off() {
     let s = hosted_session(music(&["s1", "s2"]), false).await;
     sync_is(&s.b, SyncState::Synced).await;
@@ -1609,6 +1643,76 @@ async fn a_provider_left_on_another_song_gets_the_sessions_back() {
     .await;
     assert_eq!(s.b.status().sync, SyncState::Synced);
     assert!(s.a_provider.applied.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_change_confirmed_too_late_does_not_make_its_sender_deaf() {
+    let s = session(&[]).await;
+    s.server.hold("a");
+    s.a_provider
+        .local(Op::PlaybackSetPlaying { is_playing: false });
+    eventually("B paused", || !s.b_provider.playing()).await;
+    // Longer than A waits for its confirmation.
+    tokio::time::sleep(Duration::from_millis(2_500)).await;
+    s.server.release("a");
+
+    s.b_provider.local(advance("s2"));
+    eventually_within(Duration::from_secs(4), "A follows B", || {
+        s.a_provider.ids() == ["s2", "s3"] && s.a_provider.playing()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_session_state_that_did_not_arrive_is_asked_for_again() {
+    // Seen live (2026-12-30): the server came back on the same connection,
+    // and the client that had asked meanwhile stayed at "Error".
+    let s = session(&[]).await;
+    s.server.hold("b");
+    s.b.resync().await.unwrap();
+    eventually_within(Duration::from_secs(5), "B gives up", || {
+        s.b.status().sync == SyncState::Error
+    })
+    .await;
+    s.server.release("b");
+    eventually_within(Duration::from_secs(12), "B is back", || {
+        s.b.status().sync == SyncState::Synced
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_provider_that_failed_to_load_the_session_is_tried_again() {
+    // Seen live (2026-12-30): Spotify didn't show the new queue in time and
+    // stayed at "Error" until someone pressed Resync.
+    let s = session(&[]).await;
+    s.b_provider.fail_next.store(2, Ordering::SeqCst);
+    s.a_provider
+        .local(Op::PlaybackSetPlaying { is_playing: false });
+    sync_is(&s.b, SyncState::Error).await;
+    s.a_provider.local(advance("s2"));
+
+    eventually_within(Duration::from_secs(10), "B is back", || {
+        s.b.status().sync == SyncState::Synced
+            && s.b_provider.ids() == ["s2", "s3"]
+            && s.b_provider.playing()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_provider_that_slips_to_another_song_twice_gets_the_sessions_back() {
+    let s = session(&[]).await;
+    let mut slips = 0;
+    while slips < 2 {
+        *s.b_provider.state.lock().unwrap() = music(&["s2", "s3"]);
+        slips += 1;
+        // The second time at once, before the first counts as settled.
+        eventually_within(Duration::from_secs(12), "B has the session's song", || {
+            s.b_provider.ids() == ["s1", "s2", "s3"]
+        })
+        .await;
+    }
 }
 
 #[tokio::test]

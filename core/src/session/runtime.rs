@@ -84,6 +84,9 @@ const NOTICE_CAPACITY: usize = 32;
 /// A song moving on within this much of its end finished on its own (not a
 /// skip). Matches the server's allowance.
 const SONG_END_SLACK_MS: u64 = 5_000;
+/// This long after a repeated song started over here, a report of moving on
+/// may still be this app's own end of it (`is_late_song_end`).
+const LATE_SONG_END: Duration = Duration::from_secs(3);
 /// This long after a song's end, a client that can't play it moves the
 /// session on itself: the ones that can would have by now.
 const OVERDUE_GRACE: Duration = Duration::from_secs(5);
@@ -123,6 +126,12 @@ const DRIFT_READINGS: u32 = 3;
 /// again. More than above: a song the user just started is reported within
 /// a few seconds.
 const WRONG_SONG_READINGS: u32 = 5;
+/// How often that is tried for one song: if it doesn't help, more won't.
+const MAX_RELOADS_PER_SONG: u32 = 3;
+/// How long after a failure the session is loaded again. Doubled with each
+/// further failure, up to the maximum: a music app that can't, won't.
+const RECOVER_AFTER: Duration = Duration::from_secs(5);
+const RECOVER_AFTER_MAX: Duration = Duration::from_secs(60);
 /// After a pause, a provider further than this from the session's paused
 /// position is moved there.
 const PAUSE_ALIGN_TOLERANCE_MS: u64 = 250;
@@ -583,8 +592,13 @@ struct Worker<B> {
     /// play (`end_overdue_song`).
     overdue_attempt: Option<Instant>,
     /// The session's song the provider was last reloaded for because it was
-    /// on another (`resync_if_elsewhere`).
-    reloaded_for: Option<String>,
+    /// on another, and how often (`resync_if_elsewhere`).
+    reloaded_for: Option<(String, u32)>,
+    /// When the repeated song last started over here (`is_late_song_end`).
+    started_over: Option<Instant>,
+    /// When loading the session last failed, and how often in a row
+    /// (`recover`).
+    failed: Option<(Instant, u32)>,
     /// Whether to return to SteppedOut after a reconnect.
     stepped_out_before_reconnect: bool,
     unavailable: HashSet<String>,
@@ -698,6 +712,8 @@ impl<B: ProviderBridge> Worker<B> {
             overdue_since: None,
             overdue_attempt: None,
             reloaded_for: None,
+            started_over: None,
+            failed: None,
             stepped_out_before_reconnect: false,
             unavailable: HashSet::new(),
             deferred: HashSet::new(),
@@ -793,6 +809,7 @@ impl<B: ProviderBridge> Worker<B> {
                 _ = drift_check.tick() => {
                     self.check_drift().await;
                     self.end_overdue_song().await;
+                    self.recover().await;
                     Flow::Continue
                 }
                 command = commands.recv() => match command {
@@ -916,6 +933,9 @@ impl<B: ProviderBridge> Worker<B> {
         debug!(from = ?self.sync, to = ?next, "Sync state");
         self.sync = next;
         self.drift = Drift::default();
+        if !matches!(next, SyncState::Error | SyncState::Resyncing) {
+            self.failed = None;
+        }
         if next != SyncState::WaitingForNextSong {
             self.waiting_for = None;
         }
@@ -1377,7 +1397,26 @@ impl<B: ProviderBridge> Worker<B> {
         // During an interruption the rejoin after it does this.
         if self.sync != SyncState::SteppedOut {
             self.reapply().await;
+            self.started_over = Some(Instant::now());
         }
+    }
+
+    /// The repeated song ended in this app as well, moments after another's
+    /// end started it over, and only now is that report's turn. The session
+    /// is at the song's start by then, so it looked like someone's Next: seen
+    /// live (2026-12-30), 20 ms apart, and everyone moved on. The song has
+    /// been loaded again since, which tells it from a real Next.
+    async fn is_late_song_end(&self, operation: &SessionOperation) -> bool {
+        self.mirror.repeat == RepeatMode::One
+            && matches!(operation, SessionOperation::PlaybackAdvance { .. })
+            && self
+                .started_over
+                .is_some_and(|at| at.elapsed() < LATE_SONG_END)
+            && self
+                .bridge
+                .get_state()
+                .await
+                .is_ok_and(|local| local.current_entry_id == self.mirror.current_entry_id)
     }
 
     /// A restart of the repeated song, as opposed to an ordinary seek.
@@ -1731,13 +1770,39 @@ impl<B: ProviderBridge> Worker<B> {
                 Err(Error::TransportClosed) => {}
                 Err(error) => {
                     warn!(%error, "Could not fetch a snapshot");
-                    self.notify(Notice::Desynchronized {
-                        message: error.to_string(),
-                    });
-                    self.set_sync(SyncState::Error).await;
+                    self.fail(error).await;
                 }
             }
         })
+    }
+
+    /// Loading the session failed: show it (once, not for every retry) and
+    /// try again later.
+    async fn fail(&mut self, error: Error) {
+        let failures = self.failed.map_or(0, |(_, failures)| failures);
+        self.failed = Some((Instant::now(), failures.saturating_add(1)));
+        if failures == 0 {
+            self.notify(Notice::Desynchronized {
+                message: error.to_string(),
+            });
+        }
+        self.set_sync(SyncState::Error).await;
+    }
+
+    /// Nothing else leads out of an error. Seen live (2026-12-30): a server
+    /// that answered too late, but on the same connection, and Spotify not
+    /// showing a queue in time left each out of the session for good. Loading
+    /// it once more helped.
+    async fn recover(&mut self) {
+        let Some((at, failures)) = self.failed else {
+            return;
+        };
+        let wait = RECOVER_AFTER
+            .saturating_mul(1 << (failures - 1).min(8))
+            .min(RECOVER_AFTER_MAX);
+        if self.sync == SyncState::Error && at.elapsed() >= wait {
+            self.resync().await;
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -1804,10 +1869,7 @@ impl<B: ProviderBridge> Worker<B> {
                 }
                 Err(error) => {
                     warn!(%error, "Applying the session state failed");
-                    self.notify(Notice::Desynchronized {
-                        message: error.to_string(),
-                    });
-                    self.set_sync(SyncState::Error).await;
+                    self.fail(error).await;
                 }
             }
         }
@@ -1932,6 +1994,8 @@ impl<B: ProviderBridge> Worker<B> {
                 }
                 self.drain().await;
             }
+            // One a snapshot has covered since is no gap any more.
+            SessionEvent::SequenceGap { received, .. } if received <= self.applied => {}
             SessionEvent::SequenceGap { .. } => self.resync().await,
             SessionEvent::Participants(participants) => {
                 if self.participants_known {
@@ -2123,11 +2187,20 @@ impl<B: ProviderBridge> Worker<B> {
             return;
         }
         self.drift.wrong_song_readings = 0;
-        // Once per song: if loading it again didn't help, more won't.
-        if self.reloaded_for == self.mirror.current_entry_id {
+        let Some(entry_id) = self.mirror.current_entry_id.clone() else {
+            return;
+        };
+        // More than once: seen live (2026-12-30), a second Next lost to
+        // someone's pause right after the first left TIDAL on another song
+        // for a minute.
+        let reloads = match self.reloaded_for.take() {
+            Some((song, reloads)) if song == entry_id => reloads,
+            _ => 0,
+        };
+        self.reloaded_for = Some((entry_id, (reloads + 1).min(MAX_RELOADS_PER_SONG)));
+        if reloads >= MAX_RELOADS_PER_SONG {
             return;
         }
-        self.reloaded_for = self.mirror.current_entry_id.clone();
         info!(session_id = %self.session_id, "The music app is on another song; loading the session again");
         self.resync().await;
     }
@@ -2185,6 +2258,7 @@ impl<B: ProviderBridge> Worker<B> {
         // moved on already (and dropped the song): load the state back.
         if self.sync == SyncState::Synced && self.is_repeat_restart(operation) {
             self.reapply().await;
+            self.started_over = Some(Instant::now());
             return;
         }
         match self.sync {
@@ -2403,10 +2477,7 @@ impl<B: ProviderBridge> Worker<B> {
                 }
                 Err(error) => {
                     warn!(%error, "Adding the rest of the list failed");
-                    self.notify(Notice::Desynchronized {
-                        message: error.to_string(),
-                    });
-                    self.set_sync(SyncState::Error).await;
+                    self.fail(error).await;
                 }
             }
         }
@@ -2502,6 +2573,10 @@ impl<B: ProviderBridge> Worker<B> {
             matches!(operation, SessionOperation::PlaybackAdvance { .. }) && self.song_is_ending();
         if ends_song && self.mirror.repeat == RepeatMode::One {
             self.restart_current().await;
+            return;
+        }
+        if self.is_late_song_end(&operation).await {
+            debug!("Dropping the end of a song that has started over since");
             return;
         }
         if !ends_song && !self.can_control() {

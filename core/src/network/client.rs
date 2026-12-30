@@ -344,7 +344,8 @@ pub enum SessionEvent {
         operation: SessionOperation,
         accepted_at_ms: u64,
     },
-    /// Operations were missed. Stop applying and request a snapshot.
+    /// Operations were missed, or an own one was confirmed only after its
+    /// caller gave up. Stop applying and request a snapshot.
     SequenceGap {
         expected: u64,
         received: u64,
@@ -1106,12 +1107,8 @@ impl Actor {
                 applied,
                 accepted_at_ms,
             } => {
-                let Some(reply) = self.pending_operations.remove(&operation_id) else {
-                    debug!(%operation_id, "Ack for an operation that is no longer pending");
-                    return None;
-                };
+                let next = applied && self.advance_sequence(sequence);
                 let outcome = if applied {
-                    self.advance_sequence(sequence);
                     SubmitOutcome::Applied {
                         sequence,
                         accepted_at_ms,
@@ -1119,7 +1116,20 @@ impl Actor {
                 } else {
                     SubmitOutcome::Unchanged { sequence }
                 };
-                let _ = reply.send(Ok(outcome));
+                let delivered = self
+                    .pending_operations
+                    .remove(&operation_id)
+                    .is_some_and(|reply| reply.send(Ok(outcome)).is_ok());
+                // The caller gave up waiting, but the change counts. Without
+                // it they'd hold back every later one (seen live, 2026-12-30,
+                // after 20 s without a server: shown in sync, deaf).
+                if next && !delivered {
+                    warn!(sequence, "Own change confirmed too late");
+                    self.emit(SessionEvent::SequenceGap {
+                        expected: sequence,
+                        received: sequence,
+                    });
+                }
             }
 
             ServerMessage::OperationAccepted {
@@ -1167,12 +1177,15 @@ impl Actor {
                     debug!("Snapshot for a request that is no longer pending");
                     return None;
                 };
-                let result = validate_snapshot(&snapshot, &self.credentials.code).map(|()| {
-                    // Operations after this snapshot build on its revision.
-                    self.last_sequence = snapshot.revision;
-                    snapshot
-                });
-                let _ = reply.send(result);
+                let revision = snapshot.revision;
+                let result =
+                    validate_snapshot(&snapshot, &self.credentials.code).map(|()| snapshot);
+                let valid = result.is_ok();
+                // Operations after this snapshot build on its revision,
+                // unless nobody waited for it any more.
+                if reply.send(result).is_ok() && valid {
+                    self.last_sequence = revision;
+                }
             }
 
             ServerMessage::Participants {
