@@ -33,6 +33,11 @@
     // How long a jump while a track starts has to last to be the user's seek.
     const USER_SEEK_STABLE_MS = 250;
     const PLAY_STATE_RETRY_MS = 1_000;
+    // A second PLAY on a song that hasn't played yet, or that loads after a
+    // seek, loads it anew. Verified live (2026-12-30, six apps): 0.5-2.1 s
+    // from PLAY to playing. Repeated after 1 s, 4 of 12 songs started late,
+    // or not within 5 s.
+    const PLAY_START_RETRY_MS = 3_000;
     const TRACK_HOLD_TOLERANCE_MS = 1_000;
     // Waiting for TIDAL's restore after attaching: done once its queue and play
     // state stopped changing for this long (longer while the queue is empty).
@@ -1073,7 +1078,7 @@
             ownSeek = { positionMs, at: Date.now() };
             // While it plays the player seeks at once.
             if (store?.getState()?.playbackControls?.playbackState !== "PLAYING") {
-                waitingSeeks = [...waitingSeeks.slice(-19), positionMs];
+                jumpTargets = [...jumpTargets.slice(-19), positionMs];
             }
         }
         // TIDAL's internal seek action uses seconds, while Attune uses ms.
@@ -1337,6 +1342,9 @@
             }
             entryIdByQueueUid.set(String(currentElement.uid), results[0].entry.entryId);
         } else {
+            // Verified live (2026-12-30, 7 of 16 restarts of a song at its
+            // end): the player says 0 after this, then starts from here.
+            jumpTargets = [...jumpTargets.slice(-19), actualPositionMs(store.getState())];
             dispatch("playQueue/RESET", { currentIndex: 0, elements: results.map(queueElement) });
         }
         saveQueue();
@@ -1448,8 +1456,12 @@
         // itself too, but only to where the track before was, to a seek that
         // waited in the player, or to 0 and on from there.
         const startedAt = Date.now();
-        // Where the player was at the PLAY: it starts at 0, then goes there.
-        let leftover = store ? actualPositionMs(store.getState()) : 0;
+        // Where TIDAL was already, by its player and by its store (they
+        // differ while a seek loads), and where the player was at the PLAY:
+        // it starts at 0, then goes there.
+        const leftovers = store
+            ? [actualPositionMs(store.getState()), livePositionMs(getPlayback(store.getState()))]
+            : [];
         let hasPlayed = false;
         let jump = null;
         // Where TIDAL jumped to, or null. The player can report the old
@@ -1463,7 +1475,7 @@
             }
             const position = actualPositionMs(state);
             const elapsed = Date.now() - startedAt;
-            const byItself = at => near(at) || [0, leftover, ...waitingSeeks].some(from =>
+            const byItself = at => near(at) || [0, ...leftovers, ...jumpTargets].some(from =>
                 at >= from - TRACK_HOLD_TOLERANCE_MS && at <= from + elapsed + TRACK_HOLD_TOLERANCE_MS);
             if (!hasPlayed) return null;
             return [position, livePositionMs(getPlayback(state))].find(at => !byItself(at)) ?? null;
@@ -1516,7 +1528,7 @@
                 // load the track for real, keeping the position: 170 ms).
                 if (commandedAt == null) {
                     if (!positionHolds(state)) seekToTarget();
-                    leftover = actualPositionMs(store.getState());
+                    leftovers.push(actualPositionMs(store.getState()));
                     setPlaying(wantPlaying);
                     commandedAt = Date.now();
                     return true;
@@ -1527,7 +1539,9 @@
                     // (2026-12-30): 0.6-0.8 s to load, 0.55 s more until it
                     // plays. Repeated a second after the first, each PLAY
                     // stopped the start before it, for 4-10 s of silence.
-                    if (Date.now() - commandedAt < PLAY_STATE_RETRY_MS) return false;
+                    const loads = !hasPlayed || state.playbackControls.playbackState === "STALLED";
+                    const retryMs = wantPlaying && loads ? PLAY_START_RETRY_MS : PLAY_STATE_RETRY_MS;
+                    if (Date.now() - commandedAt < retryMs) return false;
                     setPlaying(wantPlaying);
                     commandedAt = Date.now();
                     return true;
@@ -1554,7 +1568,7 @@
         // The position is Attune's from here on, not left over from the song
         // before. Verified live (2026-12-30): 3:25 right after a load read as 0.
         activeTrackStartedAt = null;
-        if (hasPlayed) waitingSeeks = [];
+        if (hasPlayed) jumpTargets = [];
         loadedPaused = wantPlaying ? null : { productId: String(productId), positionMs: target() };
     }
 
@@ -1620,9 +1634,10 @@
         }
     }
 
-    // Seeks the player may still keep for when it plays, in ms (see
-    // `startLoadedTrack`). It carries them out on the next song too.
-    let waitingSeeks = [];
+    // Where TIDAL may jump by itself when it next plays, in ms: seeks the
+    // player still keeps (see `startLoadedTrack`; it carries them out on the
+    // next song too), and where it was before a load.
+    let jumpTargets = [];
     // A seek of the user's that ended a hold, not shared yet.
     let userSeek = null;
 
@@ -1684,7 +1699,7 @@
         if (!loadedPaused) return;
         const { productId } = loadedPaused;
         if (String(state?.playbackControls?.mediaProduct?.productId) !== productId) {
-            waitingSeeks.push(loadedPaused.positionMs);
+            jumpTargets.push(loadedPaused.positionMs);
             loadedPaused = null;
             return;
         }
@@ -2496,7 +2511,7 @@
         getPlayerPosition = null;
         loadedPaused = null;
         userSeek = null;
-        waitingSeeks = [];
+        jumpTargets = [];
         storePosition = null;
         lostSeek = null;
         previousStoreState = null;
