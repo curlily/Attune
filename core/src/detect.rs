@@ -39,13 +39,15 @@ pub struct ProviderAvailability {
 /// Check every known provider.
 pub async fn detect_providers() -> Result<Vec<ProviderAvailability>> {
     let system = ports::processes();
+    // In the order the connect screen shows them, the same as the website:
+    // desktop apps, then the ones in a browser window.
     let configs = [
         providers::tidal()?,
         providers::spotify()?,
+        providers::deezer()?,
         providers::youtube_music()?,
         providers::apple_music()?,
         providers::soundcloud()?,
-        providers::deezer()?,
     ];
     // All at once: each may wait on a debug port.
     Ok(futures_util::future::join_all(configs.iter().map(|config| detect(&system, config))).await)
