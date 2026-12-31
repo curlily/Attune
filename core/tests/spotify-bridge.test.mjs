@@ -64,6 +64,8 @@ function createSpotify() {
         // The song just skipped to still shows as the next one too.
         showsCurrentTwice: false,
         contextUri: "spotify:playlist:first",
+        queueLimit: 80,
+        hiddenList: [],
         // The next play is refused and an advertisement starts instead.
         adOnNextPlay: false,
     };
@@ -183,6 +185,10 @@ function createSpotify() {
                 model.next = Array.from(nextTracks, track => track.contextTrack.uid
                     ? track
                     : internalTrack(track.contextTrack.uri, "queue"));
+                // Verified live: without an error, what's over the limit goes.
+                model.next.splice(model.queueLimit);
+                // And what a full queue had hidden of a list shows again.
+                model.next.push(...model.hiddenList.splice(0));
                 model.revision += 1n;
             }, { staleState: model.stateLagsAfterQueueWrite });
             return { error: 0, reasons: "" };
@@ -333,7 +339,9 @@ function createSpotify() {
                 now.current = first;
                 now.contextHead = first;
                 now.contextUri = contextUri;
-                now.next = [...now.next.filter(track => track.provider === "queue"), ...rest];
+                now.next = now.next.filter(track => track.provider === "queue");
+                if (now.next.length >= 79) now.hiddenList = rest;
+                else now.next.push(...rest);
                 now.positionMs = 0;
                 now.isPaused = false;
                 now.playbackId += 1;
@@ -884,7 +892,7 @@ test("Repeat-one's list of the same song isn't shared, a song started with it is
     assert.deepEqual(more, []);
 });
 
-test("A queue longer than Spotify's 80 keeps the rest and refills as songs play", async () => {
+test("A queue longer than Spotify's 79 keeps the rest and refills as songs play", async () => {
     const names = Array.from({ length: 95 }, (_, i) => `t${i}`);
     for (const [i, name] of names.entries()) {
         CATALOG[`spotify:track:${name}`] ??= { title: `Long ${i}`, artist: "Artist L", isrc: `ISRCLONG${String(i).padStart(4, "0")}` };
@@ -892,7 +900,7 @@ test("A queue longer than Spotify's 80 keeps the rest and refills as songs play"
     const { bridge, spotify } = await loadAdapter();
     await loadSession(bridge, names);
     await settle();
-    assert.equal(spotify.model.next.length, 80, "Spotify holds 80");
+    assert.equal(spotify.model.next.length, 79, "Spotify holds 79");
     assert.equal(bridge.getState().queue.length, 95, "the adapter still shows the whole session queue");
 
     // 25 songs play: Spotify is down to 55, under the refill mark.
@@ -1293,4 +1301,60 @@ test("Outside a session, Spotify's own queue is left alone", async () => {
     await spotify.userPlaysList("spotify:playlist:new", ["spotify:track:current", "spotify:track:c"]);
     await sleep(700);
     assert.deepEqual(spotify.calls, []);
+});
+
+const longSession = bridge => bridge.applySnapshot({
+    queue: Array.from({ length: 100 }, (_, index) => entry(`long-${index}`, `spotify:track:${"abc"[index % 3]}`)),
+    currentEntryId: "long-0",
+    playback: playback(),
+});
+
+test("A playlist started behind a full queue, which hides it, still replaces the queue", async () => {
+    // Verified live (2026-12-31): behind 80 queued songs Spotify shows none.
+    const { bridge, spotify, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await longSession(bridge);
+    await sleep(500);
+    events.length = 0;
+    await spotify.userPlaysList("spotify:playlist:new", ["spotify:track:current", "spotify:track:a", "spotify:track:c"]);
+    await sleep(1_000);
+    assert.deepEqual(operations(events).map(op => [op.type, op.entries?.length]), [["queue.replace", 3]]);
+    assert.equal(bridge.getState().queue.length, 3);
+});
+
+test("A playlist's last song keeps a full queue behind it", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await longSession(bridge);
+    await sleep(500);
+    events.length = 0;
+    await spotify.userPlaysList("spotify:playlist:new", ["spotify:track:current"]);
+    await sleep(2_000);
+    assert.deepEqual(operations(events).map(op => [op.type, op.entries?.length]), [["queue.replace", 100]]);
+});
+
+test("A queue longer than Spotify takes right now is loaded, the rest later", async () => {
+    // From a listener's log (2026-12-31): "Out of sync" for good after an
+    // advertisement, as Spotify took one song fewer than was written.
+    for (const queueLimit of [79, 70]) {
+        const { bridge, spotify, events } = await loadAdapter(({ model }) => { model.queueLimit = queueLimit; });
+        const outcome = await longSession(bridge);
+        assert.deepEqual([...outcome.unavailableEntryIds], []);
+        assert.equal(spotify.model.next.length, queueLimit);
+        assert.equal(bridge.getState().queue.length, 100, "none is missing for the session");
+        await sleep(500);
+        assert.deepEqual(operations(events), []);
+    }
+});
+
+test("A playlist for which Spotify drops the queue itself is shared right away", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await longSession(bridge);
+    await sleep(500);
+    events.length = 0;
+    await spotify.act(now => { now.next = []; });
+    await spotify.userPlaysList("spotify:playlist:new", ["spotify:track:current", "spotify:track:a"]);
+    await settle();
+    assert.deepEqual(operations(events).map(op => [op.type, op.entries?.length]), [["queue.replace", 2]]);
 });

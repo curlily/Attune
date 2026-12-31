@@ -29,9 +29,10 @@
     const REMOTE_CHANGE_SUPPRESSION_MS = 300;
     // Spotify shows a shuffled order a moment after its shuffle flag.
     const SHUFFLE_SETTLE_MS = 600;
-    // Spotify keeps at most 80 songs queued (verified live: a write of 91
-    // showed 80, and the write timed out). The rest wait in `overflow`.
-    const MAX_UPCOMING = 80;
+    // Spotify keeps at most 80 songs queued, and 79 while it plays a playlist
+    // (both verified live). It drops the others without an error, and a write
+    // that waited for them timed out. The rest wait in `overflow`.
+    const MAX_UPCOMING = 79;
     // Refill from `overflow` once fewer than this are left in Spotify.
     const TOP_UP_BELOW = 60;
     // How long Spotify may take to show a change we asked for.
@@ -50,6 +51,8 @@
     const STATE_NEXT_ITEMS_CAP = 50;
     // Longest wait for queued songs to show again after a play.
     const QUEUE_RETURN_TIMEOUT_MS = 1_500;
+    // Longest wait for the rest of a list once the queue ahead of it is gone.
+    const LIST_SHOWN_TIMEOUT_MS = 1_000;
     // Settling after attaching (see `settle`).
     const SETTLE_TIMEOUT_MS = 8_000;
     const SETTLE_STABLE_MS = 1_000;
@@ -979,6 +982,16 @@
                         .forEach((item, index) => entryIdByUid.set(item.uid, wanted[index].entryId));
                     return;
                 }
+                // Should its limit be lower still: what it left off at the end
+                // waits too. Seen in a listener's log (2026-12-31): 80 songs
+                // for 79 places kept them "Out of sync" though all played on.
+                const held = shown();
+                if (held.length >= TOP_UP_BELOW && held.length < wanted.length &&
+                    held.every((item, index) => item.uri === uris[index])) {
+                    held.forEach((item, index) => entryIdByUid.set(item.uid, wanted[index].entryId));
+                    overflow = all.slice(held.length).filter(item => item.track);
+                    return;
+                }
                 lastError = new Error("Spotify did not show the new queue");
             } else {
                 lastError = new Error(`Spotify refused the queue change (code ${result.error} ${result.reasons ?? ""})`.trim());
@@ -1476,24 +1489,40 @@
                 ? { uid, queued: baselineView.upcoming.filter(item => item.provider === "queue").map(item => item.uid) }
                 : null;
         }
-        // Spotify may show the rest of the list a moment later.
-        if (!startedList?.queued.length || startedList.handled ||
-            !view.upcoming.some(item => item.provider === "context")) {
+        if (!startedList || startedList.handled || !(startedList.queued.length || overflow.length)) return false;
+        // Spotify may show the rest of the list a moment later, and shows none
+        // of it behind a full queue (verified live: 80 queued songs).
+        const isList = item => item.provider === "context";
+        const crowded = startedList.queued.length >= TOP_UP_BELOW;
+        if (!view.upcoming.some(isList) &&
+            !(crowded && view.contextUri && !isTrackUri(view.contextUri))) {
+            return false;
+        }
+
+        const queued = new Set(startedList.queued);
+        // Seen live too: Spotify had dropped them itself. Not marked handled,
+        // as it can also hide them for a moment after a play.
+        if (!queuedUids().some(item => queued.has(item)) && view.upcoming.some(isList)) {
+            overflow = [];
             return false;
         }
 
         startedList.handled = true;
         clearingQueued = true;
-        const queued = new Set(startedList.queued);
         // Not as a remote change: the list is compared and shared afterwards.
         const run = applyChain.then(async () => {
             await waitForQueued([...queued]);
             const now = readPlayer();
             if (now.current?.uid !== uid) return;
-            overflow = [];
-            await writeUpcoming(now.upcoming
-                .filter(item => !queued.has(item.uid))
-                .map(item => ({ entryId: entryIdFor(item.uid), uri: item.uri, track: item.track })));
+            const wantedOf = items => items.map(item => ({ entryId: entryIdFor(item.uid), uri: item.uri, track: item.track }));
+            const before = [...wantedOf(now.upcoming), ...overflow];
+            const rest = now.upcoming.filter(item => !queued.has(item.uid));
+            await writeUpcoming(wantedOf(rest));
+            if (!crowded || rest.length >= TOP_UP_BELOW) return;
+            // Now there's room for more of the list.
+            await waitFor(() => readPlayer().upcoming.length > rest.length, LIST_SHOWN_TIMEOUT_MS);
+            // Nothing: it was one song, or the list's last.
+            if (!readPlayer().upcoming.length && readPlayer().current?.uid === uid) await writeUpcoming(before);
         });
         applyChain = run.catch(error => console.warn("[Attune] Could not clear Spotify's queue for a new list", error))
             .then(() => {
