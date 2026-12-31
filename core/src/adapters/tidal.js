@@ -2401,6 +2401,27 @@
         return Math.abs(actualDelta - expectedDelta) > 1_200;
     }
 
+    /**
+     * A playlist or album the user starts replaces the session's queue.
+     * Verified live (2026-12-31): TIDAL keeps songs added one at a time
+     * ("priority_keep", as `insertUpcoming`'s are) right behind the new
+     * list's first song. They are taken out before the list is shared. A song
+     * played on its own has nothing else behind it, and they stay. Returns
+     * whether any were removed.
+     */
+    function removeKeptForList(before, after) {
+        if (!keepNeutral || !after.currentEntryId) return false;
+        const old = new Set(before.queue.map(entry => entry.entryId));
+        // Still there after Previous, which isn't a new list.
+        if (old.has(after.currentEntryId) ||
+            after.queue.some(entry => entry.entryId === before.currentEntryId)) return false;
+        const kept = after.queue.filter(entry => old.has(entry.entryId));
+        if (!kept.length || kept.length === after.queue.length - 1) return false;
+        for (const entry of kept) removeUpcoming(entry.entryId);
+        const left = new Set(getState().queue.map(entry => entry.entryId));
+        return kept.some(entry => !left.has(entry.entryId));
+    }
+
     function emitLocalChanges(beforeReduxState, afterReduxState) {
         if (applying > 0 || Date.now() < suppressLocalChangesUntil) return;
         // What the session sees of TIDAL is its queue and playback; the store
@@ -2429,6 +2450,12 @@
             setRemoteMutationWindow();
             setPlaying(false);
             sendEvent("OwnAutoplay");
+            return;
+        }
+
+        if (removeKeptForList(before, after)) {
+            // Compare again without them; removing them brings an update.
+            previousStoreState = beforeReduxState;
             return;
         }
 

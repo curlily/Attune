@@ -71,6 +71,9 @@
     const RECENT_EVENT_LIMIT = 200;
     const STATION_SONGS = 10;
     const DETAILS_BATCH = 50;
+    // Songs of a list the user starts that are shared at once.
+    const LIST_SONGS = 80;
+    const LIST_TIMEOUT_MS = 1_500;
     // The Sound events that mean "playback changed" (not "time", which fires
     // several times a second and would never let a debounce settle).
     const SOUND_EVENTS = ["play", "pause", "seeked", "finish", "playStart", "buffering:start", "buffering:end"];
@@ -1341,6 +1344,7 @@
             const queue = readQueue();
             const known = new Set(baseline ? ids(baseline.queue) : []);
             baseline = stateFromQueue(queue);
+            noteSeen(queue);
             // SoundCloud adds a playlist's next song at the end as one
             // finishes, so also during a change of the session's (seen live:
             // the session never got it). It stays unknown here, to be shared.
@@ -1357,6 +1361,39 @@
             baselineSettled = false;
         }
         userSeeked = false;
+    }
+
+    // Items already compared: a song that isn't one of them was just started.
+    const seenItems = new WeakSet();
+    const noteSeen = queue => queue.forEach(entry => seenItems.add(entry.item));
+    let listUntil = 0; // while a started list's songs are coming
+
+    /**
+     * A playlist the user starts replaces the session's queue. Verified live
+     * (2026-12-31): SoundCloud plays "Next up" songs, which the session's
+     * are, before the rest of a list, and adds the list's songs only once
+     * those are over. Everyone heard its first song, then the old queue
+     * again. So the old songs are taken out and the list's asked for. A song
+     * played on its own has no more behind it, and the queue stays. Returns
+     * whether songs are still coming.
+     */
+    function loadStartedList(queue) {
+        if (!sessionSettings || !isFn(player.hasMoreAhead) || !isFn(player.pullNext)) return false;
+        if (listUntil) {
+            if (Date.now() < listUntil && player.hasMoreAhead() && queue.length < LIST_SONGS) return true;
+            listUntil = 0;
+            return false;
+        }
+        const item = queue[0]?.item;
+        if (!item || item.explicit === true || seenItems.has(item) || !player.hasMoreAhead()) return false;
+        seenItems.add(item);
+        const songs = queueOf();
+        for (let index = songs.length - 1; index > queue[0].index; index -= 1) {
+            if (songs.at(index).explicit === true) songs.remove(songs.at(index));
+        }
+        listUntil = Date.now() + LIST_TIMEOUT_MS;
+        player.pullNext(LIST_SONGS - 1);
+        return true;
     }
 
     const ids = queue => queue.map(entry => entry.entryId);
@@ -1439,9 +1476,14 @@
         const queue = readQueue();
         // SoundCloud's own autoplay, or (seen live) no current song meanwhile.
         if (!queue.length) return true;
+        if (loadStartedList(queue)) {
+            scheduleEmit();
+            return false;
+        }
         if (requestDetails(queue)) return false;
         const before = baseline;
         baseline = stateFromQueue(queue);
+        noteSeen(queue);
         baselineSettled = false;
         userSeeked = false;
         if (!before) return true;
@@ -1490,6 +1532,10 @@
         }
 
         const queue = readQueue();
+        if (loadStartedList(queue)) {
+            scheduleEmit();
+            return;
+        }
         if (requestDetails(queue)) return; // emits again when they are there
         const loading = trackLoading(queue);
         if (loading && Date.now() - (bufferingSince ??= Date.now()) < CHANGE_TIMEOUT_MS) {
@@ -1502,6 +1548,7 @@
         const beforeSettled = baselineSettled;
         const after = stateFromQueue(queue);
         baseline = after;
+        noteSeen(queue);
         baselineSettled = !loading;
         if (!before) return;
 

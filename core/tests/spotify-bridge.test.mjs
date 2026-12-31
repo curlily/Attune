@@ -63,6 +63,7 @@ function createSpotify() {
         ad: false,
         // The song just skipped to still shows as the next one too.
         showsCurrentTwice: false,
+        contextUri: "spotify:playlist:first",
         // The next play is refused and an advertisement starts instead.
         adOnNextPlay: false,
     };
@@ -112,6 +113,7 @@ function createSpotify() {
                 : model.current ? decorated(model.current) : null,
             // With repeat on, Spotify lists what will play: the song itself
             // again and again, every time with the same uid (seen live).
+            context: { uri: model.contextUri },
             nextItems: (model.repeat === 2
                 ? Array(50).fill(model.current)
                 : [...(model.showsCurrentTwice ? [model.current] : []), ...model.next].slice(0, 50)).map(decorated),
@@ -148,6 +150,7 @@ function createSpotify() {
             later(() => {
                 model.current = internalTrack(context.uri, "context", `ctx:${context.uri}`);
                 model.contextHead = model.current;
+                model.contextUri = context.uri;
                 model.isPaused = Boolean(options.initiallyPaused);
                 model.positionMs = Number(options.seekTo?.value ?? 0);
                 model.playbackId += 1;
@@ -319,6 +322,23 @@ function createSpotify() {
                 model.current = model.contextHead;
                 model.isPaused = true;
             }
+        },
+        /**
+         * The user plays a list. Verified live: queued songs stay, ahead of
+         * the rest of it.
+         */
+        userPlaysList(contextUri, uris) {
+            return spotify.act(now => {
+                const [first, ...rest] = uris.map(uri => internalTrack(uri, "context"));
+                now.current = first;
+                now.contextHead = first;
+                now.contextUri = contextUri;
+                now.next = [...now.next.filter(track => track.provider === "queue"), ...rest];
+                now.positionMs = 0;
+                now.isPaused = false;
+                now.playbackId += 1;
+                now.revision += 1n;
+            });
         },
         userQueues(uri) {
             return spotify.act(now => {
@@ -1211,4 +1231,66 @@ test("An advertisement that starts during a change ends it without an error", as
         [true],
     );
     assert.deepEqual(operations(events), []);
+});
+
+const titles = entries => Array.from(entries, item => item.track.title);
+
+test("A playlist the user starts replaces the session's queue", async () => {
+    // Verified live (2026-12-31): everyone heard the playlist's first song,
+    // then the old queue, which Spotify plays before the rest of the list.
+    const { bridge, spotify, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await loadSession(bridge, ["a", "b", "c"]);
+    await sleep(500);
+    events.length = 0;
+
+    await spotify.userPlaysList("spotify:playlist:new", ["spotify:track:current", "spotify:track:a", "spotify:track:c"]);
+    await sleep(700);
+    const wanted = ["spotify:track:current", "spotify:track:a", "spotify:track:c"].map(uri => CATALOG[uri].title);
+    const ops = operations(events);
+    assert.deepEqual(ops.map(op => op.type), ["queue.replace"], JSON.stringify(ops));
+    assert.deepEqual(titles(ops[0].entries), wanted);
+    assert.deepEqual(titles(bridge.getState().queue), wanted, "and Spotify plays the same");
+});
+
+test("A single song the user plays keeps the session's queue behind it", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await loadSession(bridge, ["a", "b", "c"]);
+    await sleep(500);
+    events.length = 0;
+
+    await spotify.userPlaysList("spotify:track:current", ["spotify:track:current"]);
+    await sleep(700);
+    const ops = operations(events);
+    assert.deepEqual(ops.map(op => op.type), ["queue.replace"]);
+    assert.deepEqual(titles(ops[0].entries), ["spotify:track:current", "spotify:track:b", "spotify:track:c"].map(uri => CATALOG[uri].title));
+});
+
+test("Going back within a playlist keeps songs queued by others", async () => {
+    const { bridge, spotify, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await spotify.userPlaysList("spotify:playlist:new", ["spotify:track:a", "spotify:track:c"]);
+    await spotify.userQueues("spotify:track:b");
+    await sleep(700);
+    events.length = 0;
+
+    await spotify.act(now => {
+        now.next = [...now.next.filter(track => track.provider === "queue"), now.current, ...now.next.filter(track => track.provider !== "queue")];
+        now.current = spotify.internalTrack("spotify:track:current", "context");
+        now.playbackId += 1;
+        now.revision += 1n;
+    });
+    await sleep(700);
+    assert.ok(titles(bridge.getState().queue).includes(CATALOG["spotify:track:b"].title));
+});
+
+test("Outside a session, Spotify's own queue is left alone", async () => {
+    const { bridge, spotify } = await loadAdapter();
+    await loadSession(bridge, ["a", "b"]);
+    await sleep(500);
+    spotify.calls.length = 0;
+    await spotify.userPlaysList("spotify:playlist:new", ["spotify:track:current", "spotify:track:c"]);
+    await sleep(700);
+    assert.deepEqual(spotify.calls, []);
 });

@@ -321,6 +321,19 @@ function createSoundcloud() {
             for (const item of items.slice(1)) item.sound._data = { id: item.sound.id, kind: "track" };
             pm.replaceQueue(items, 0, {});
         },
+        /**
+         * The same with songs in "Next up" (verified live): those stay, right
+         * behind the first song, and the rest only comes when asked for.
+         */
+        userPlaysListOverNextUp(...keys) {
+            const nextUp = queue.items.slice(pm.currentIndex + 1).filter(item => item.explicit);
+            const [first, ...rest] = keys.map(makeItem);
+            pm.hasMoreAhead = () => rest.length > 0;
+            pm.pullNext = count => setTimeout(() => {
+                for (const item of rest.splice(0, count)) queue.add(item);
+            }, 100);
+            pm.replaceQueue([first, ...nextUp], 0, {});
+        },
         userQueuesNext: key => queue.add({ ...makeItem(key), explicit: true }, { at: pm.currentIndex + 1 }),
         userRemoves: index => queue.remove(queue.at(index)),
         userSeeks: ms => pm.getCurrentSound()?.seek(ms),
@@ -1119,3 +1132,32 @@ test("A copy replaced while it was starting stays silent", () => withAdapter(und
     await settle();
     assert.equal(operations(events).filter(operation => operation.type === "queue.replace").length, 1);
 }, { twice: true }));
+
+test("A playlist the user starts replaces the session's queue", () => withAdapter(async ({ bridge, page, events }) => {
+    // Verified live (2026-12-31): everyone heard the playlist's first song,
+    // then the old queue, which SoundCloud has as "Next up".
+    await bridge.prepareForSession();
+    await loadSession(bridge, ["a", "b"]);
+    await settle();
+    events.length = 0;
+
+    page.userPlaysListOverNextUp("c", "hotel", "a");
+    await sleep(1_500);
+    const ops = operations(events);
+    assert.deepEqual(ops.map(op => op.type), ["queue.replace"], JSON.stringify(ops));
+    assert.deepEqual(Array.from(ops[0].entries, item => item.track.title), ["Song C", "Hotel California", "Song A"]);
+    assert.equal(bridge.getState().queue.length, 3);
+}));
+
+test("A single song the user plays keeps the session's queue behind it", () => withAdapter(async ({ bridge, page, events }) => {
+    await bridge.prepareForSession();
+    await loadSession(bridge, ["a", "b"]);
+    await settle();
+    events.length = 0;
+
+    page.userPlaysListOverNextUp("c");
+    await sleep(1_500);
+    const ops = operations(events);
+    assert.deepEqual(ops.map(op => op.type), ["queue.replace"]);
+    assert.deepEqual(Array.from(ops[0].entries, item => item.track.title), ["Song C", "Song B"]);
+}));

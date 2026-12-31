@@ -456,6 +456,7 @@
             .map((next, index) => ({
                 uid: next.uid || `next:${next.uri}:${index}`,
                 uri: next.uri,
+                provider: next.provider,
                 track: withSource(descriptorFromItem(next), next.uri),
             }));
         if (nextItems.length >= STATE_NEXT_ITEMS_CAP) {
@@ -469,6 +470,7 @@
                     upcoming.push({
                         uid: contextTrack.uid,
                         uri: contextTrack.uri,
+                        provider: track.provider,
                         track: withSource(descriptorFromMetadata(contextTrack.metadata), contextTrack.uri),
                     });
                 }
@@ -479,6 +481,7 @@
             current,
             upcoming,
             repeats,
+            contextUri: state?.context?.uri ?? null,
             isPaused: !current || Boolean(state?.isPaused),
             isBuffering: Boolean(state?.isBuffering),
             positionMs: current ? Math.max(0, Math.round(state?.positionAsOfTimestamp ?? 0)) : 0,
@@ -1433,6 +1436,7 @@
         try {
             baselineView = readPlayer();
             baseline = stateFromView(baselineView);
+            if (startedList?.uid !== baselineView.current?.uid) startedList = null;
             if (sessionPlay && baselineView.current?.uid === sessionPlay.uid &&
                 baseline.playback.isPlaying !== sessionPlay.isPlaying) {
                 // The user's press: compared, and shared, after the change.
@@ -1443,6 +1447,60 @@
             baseline = null;
             baselineView = null;
         }
+    }
+
+    // A playlist or album the user started during the session, while its first
+    // song plays: { uid, queued: the uids queued before it, handled }.
+    let startedList = null;
+    let clearingQueued = false;
+
+    /**
+     * A playlist or album the user starts replaces the session's queue.
+     * Verified live (2026-12-31): Spotify plays queued songs before the rest
+     * of a list, and the session's songs are queued ones. Everyone heard the
+     * list's first song, then the old queue again. So the songs queued before
+     * it are taken out, and the list is shared once they are gone. A song
+     * played on its own has no list behind it, and the queue stays. Returns
+     * whether that is under way.
+     */
+    function clearQueuedForList(view) {
+        if (clearingQueued) return true;
+        if (!keepNeutral || !view.current || !baselineView) return false;
+        const uid = view.current.uid;
+        if (startedList?.uid !== uid) {
+            // Not Previous, which stays in the same list.
+            const started = view.contextUri !== baselineView.contextUri &&
+                uid !== baselineView.current?.uid &&
+                !baselineView.upcoming.some(item => item.uid === uid);
+            startedList = started
+                ? { uid, queued: baselineView.upcoming.filter(item => item.provider === "queue").map(item => item.uid) }
+                : null;
+        }
+        // Spotify may show the rest of the list a moment later.
+        if (!startedList?.queued.length || startedList.handled ||
+            !view.upcoming.some(item => item.provider === "context")) {
+            return false;
+        }
+
+        startedList.handled = true;
+        clearingQueued = true;
+        const queued = new Set(startedList.queued);
+        // Not as a remote change: the list is compared and shared afterwards.
+        const run = applyChain.then(async () => {
+            await waitForQueued([...queued]);
+            const now = readPlayer();
+            if (now.current?.uid !== uid) return;
+            overflow = [];
+            await writeUpcoming(now.upcoming
+                .filter(item => !queued.has(item.uid))
+                .map(item => ({ entryId: entryIdFor(item.uid), uri: item.uri, track: item.track })));
+        });
+        applyChain = run.catch(error => console.warn("[Attune] Could not clear Spotify's queue for a new list", error))
+            .then(() => {
+                clearingQueued = false;
+                scheduleEmit();
+            });
+        return true;
     }
 
     const ids = queue => queue.map(entry => entry.entryId);
@@ -1594,6 +1652,8 @@
             return;
         }
 
+        if (clearQueuedForList(view)) return;
+
         if (!queueEnd && detectQueueEnd(before, view)) {
             queueEnd = {
                 uid: view.current.uid,
@@ -1697,7 +1757,7 @@
 
     /** As songs play, move songs from `overflow` into Spotify's queue. */
     function topUpQueue() {
-        if (!overflow.length || applying > 0 || !player) return;
+        if (!overflow.length || applying > 0 || clearingQueued || !player) return;
         const view = readPlayer();
         if (!view.current || queueEndApplies(view) || view.upcoming.length >= TOP_UP_BELOW) return;
         const wanted = [
@@ -1767,7 +1827,8 @@
             const pressedAt = Date.now();
             shuffleTimer = setTimeout(() => {
                 shuffleTimer = null;
-                if (!keepNeutral || !player) return;
+                // The next update looks again.
+                if (!keepNeutral || !player || clearingQueued) return;
                 // Share the shuffled order if it hasn't been yet.
                 emitLocalChanges();
                 // Spotify reordered (a playlist it plays): that was shared

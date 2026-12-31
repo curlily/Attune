@@ -2028,3 +2028,36 @@ test("Switching autoplay in Attune switches TIDAL's own, and it's reported like 
     assert.equal(store.getState().settings.autoPlay, false);
     assert.deepEqual(events.filter(event => event.type === "Autoplay").map(event => ({ ...event.data })), [{ enabled: false }]);
 });
+
+test("A playlist the user starts replaces songs TIDAL keeps from the session's queue", async () => {
+    // Verified live (2026-12-31): a song someone else had added stayed right
+    // behind the new list's first song ("priority_keep").
+    const { bridge, store, events } = await loadAdapter();
+    await bridge.prepareForSession();
+    await sleep(STORE_EVENT_SETTLE_MS * 2);
+    await bridge.applyOperation({ type: "queue.insert", entry: { entryId: "friend", track: thirdTrack }, index: 1 });
+    await sleep(1_500);
+    const kept = store.getState().playQueue.elements[store.getState().playQueue.currentIndex + 1];
+    assert.equal(kept.mediaItemId, "303");
+    events.length = 0;
+
+    const play = (...uids) => store.dispatch({ type: "test/SET_QUEUE", payload: {
+        elements: uids.map(uid => uid === "kept" ? kept : { uid, mediaItemId: uid.split("-")[1] }),
+    } });
+    play("new-202", "kept", "new-101");
+    await sleep(STORE_EVENT_SETTLE_MS * 4);
+    let ops = operations(events).map(event => event.data);
+    assert.deepEqual(ops.map(op => op.type).filter(type => type.startsWith("queue.")), ["queue.replace"], JSON.stringify(ops));
+    assert.equal(ops[0].entries.length, 2);
+    assert.deepEqual(entryIds(bridge.getState()), Array.from(ops[0].entries, entry => entry.entryId));
+
+    // A song played on its own keeps what was added behind it.
+    play("start-101", "kept");
+    await sleep(STORE_EVENT_SETTLE_MS * 4);
+    events.length = 0;
+    play("single-202", "kept");
+    await sleep(STORE_EVENT_SETTLE_MS * 4);
+    ops = operations(events).map(event => event.data);
+    assert.equal(ops[0].entries.length, 2);
+    assert.equal(ops[0].entries[1].track.title, "Third Track");
+});
