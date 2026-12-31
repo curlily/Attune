@@ -826,7 +826,7 @@ test("An advertisement is reported as an interruption, and changes wait for it",
     page.adBreak(true);
     await settle();
     assert.deepEqual(interruptions(), [true]);
-    assert.equal(bridge.getState().playback.isPlaying, false, "the track itself isn't playing");
+    assert.equal(bridge.getState().playback.isPlaying, true, "the advertisement holds the track; nobody paused it");
 
     // Nothing the page does during the advertisement is the user's doing.
     page.setPlayer({ positionMs: 90_000 });
@@ -1272,4 +1272,105 @@ test("Switching autoplay in Attune does what the app's own toggle does", () => w
     assert.equal(queue().autoplay, false);
     assert.equal(queue().hasUserChangedDefaultAutoplayMode, true, "chosen, so starting a song keeps it");
     assert.deepEqual(events.filter(event => event.type === "Autoplay").map(event => ({ ...event.data })), [{ enabled: false }]);
+}));
+
+const queueAndAds = events => events
+    .filter(event => event.type === "Operation" || event.type === "Interruption")
+    .map(event => event.data.type ?? event.data.active);
+
+test("A playlist started into an advertisement is shared, as playing", () => withAdapter(async ({ bridge, page, events }) => {
+    await loadSession(bridge);
+    await bridge.applyOperation({ type: "playback.setPlaying", isPlaying: false });
+    await bridge.prepareForSession();
+    await settle();
+    events.length = 0;
+
+    page.userPlays("b", "a", "cur");
+    page.adBreak(true);
+    // Loading: the page doesn't call it playing yet.
+    page.store.dispatch({ type: "SET_IS_PLAYING", payload: false });
+    await settle();
+    assert.deepEqual(queueAndAds(events), ["queue.replace", true]);
+    assert.deepEqual(operations(events)[0].entries.map(item => item.track.providerTrackId), ["b", "a", "cur"]);
+    const { currentEntryId, playback: now } = bridge.getState();
+    assert.equal(currentEntryId, operations(events)[0].currentEntryId);
+    assert.equal(now.isPlaying, true);
+    page.adBreak(false);
+    await settle();
+    assert.deepEqual(queueAndAds(events), ["queue.replace", true, false], "and only once");
+}));
+
+test("The rest of a list that arrives during an advertisement is shared before it is reported over", () => withAdapter(async ({ bridge, page, events }) => {
+    await loadSession(bridge);
+    await settle();
+    events.length = 0;
+    page.userPlays("b");
+    page.adBreak(true);
+    await settle();
+    page.userQueues("lights");
+    page.adBreak(false);
+    await settle();
+    assert.deepEqual(queueAndAds(events), ["queue.replace", true, "queue.insert", false]);
+}));
+
+test("What the page adds behind the session's song during an advertisement is not shared", () => withAdapter(async ({ bridge, page, events }) => {
+    // Seen live: the rest of the page's own last list, music videos included.
+    await loadSession(bridge);
+    await bridge.prepareForSession();
+    await settle();
+    events.length = 0;
+    page.adBreak(true);
+    await settle();
+    page.userQueues("lights");
+    page.userQueues("omv");
+    await settle();
+    assert.deepEqual(queueAndAds(events), [true]);
+
+    // The user's Next is, without those songs.
+    page.songEnds();
+    await settle();
+    page.adBreak(false);
+    await settle();
+    // What comes after `false` is dropped: the session is being loaded again.
+    const seen = queueAndAds(events);
+    assert.deepEqual(seen.slice(0, seen.indexOf(false)), [true, "playback.advance"]);
+}));
+
+test("Joining behind an advertisement, the page's own queue is not shared", () => withAdapter(async ({ bridge, page, events }) => {
+    page.adBreak(true);
+    page.userPlays("omv", "a");
+    await settle();
+    await bridge.settle({ pause: true });
+    await bridge.prepareForSession();
+    await settle();
+    events.length = 0;
+    page.userQueues("lights");
+    page.setPlayer({ positionMs: 2_000 });
+    await settle();
+    page.adBreak(false);
+    await settle();
+    const seen = queueAndAds(events);
+    assert.equal(seen[0], false, `${seen}`);
+}));
+
+test("Music videos of a list started into an advertisement are swapped and shared before the rejoin", () => withAdapter(page => {
+    const search = page.search;
+    page.search = async query => {
+        await sleep(1_500);
+        return search(query);
+    };
+}, async ({ bridge, page, events }) => {
+    await loadSession(bridge);
+    await bridge.prepareForSession();
+    await settle();
+    events.length = 0;
+
+    page.userPlays("b", "omv", "a");
+    page.adBreak(true);
+    await settle();
+    page.adBreak(false);
+    await sleep(3_500);
+    const seen = queueAndAds(events);
+    assert.deepEqual(seen, ["queue.replace", true, "queue.insert", false], "the songs first, the swapped video, then the rejoin");
+    assert.equal(operations(events)[1].entry.track.providerTrackId, "lights");
 }));

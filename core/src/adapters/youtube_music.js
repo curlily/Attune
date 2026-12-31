@@ -36,6 +36,9 @@
     // A session change that arrives during an advertisement waits this
     // long for it to end (there can be two in a row).
     const AD_BREAK_TIMEOUT_MS = 120_000;
+    // Once it's over, songs still being found for a list's music videos
+    // hold the rejoin up for at most this long.
+    const AD_SWAPS_TIMEOUT_MS = 30_000;
     // A paused advertisement is started again at most this often.
     const AD_PRESS_EVERY_MS = 1_000;
     // A loaded track is held at the session's state until it stayed there
@@ -344,6 +347,24 @@
     const isAnythingPlaying = () =>
         isAdPlaying() ? Boolean(appState().player?.isPlaying) : readPlaying();
 
+    // Whether the current advertisement has started to play.
+    let adStarted = false;
+
+    /**
+     * Whether the track plays, or will after the advertisement that holds it
+     * up. One still loading reads as not playing, just when a list started
+     * into it is shared: only one that stopped again was paused.
+     */
+    function playsOrWill() {
+        const playing = isAnythingPlaying();
+        if (!isAdPlaying()) {
+            adStarted = false;
+            return playing;
+        }
+        adStarted ||= playing;
+        return playing || !adStarted;
+    }
+
     const isBuffering = () => {
         const playerState = playerApi.getPlayerState();
         return playerState === PLAYER.BUFFERING || playerState === PLAYER.UNSTARTED;
@@ -379,8 +400,8 @@
             queue: entries,
             currentEntryId: entries[0].entryId,
             playback: {
-                // During an advertisement the track itself is not playing.
-                isPlaying: !isAdPlaying() && readPlaying(),
+                // An advertisement only holds the track up: nobody paused it.
+                isPlaying: playsOrWill(),
                 positionMs: loaded ? readPositionMs() : 0,
                 // The position is read live, so it is as of now.
                 positionCapturedAtMs: Date.now(),
@@ -1363,6 +1384,8 @@
                 repeatMode: typeof queue.repeatMode === "string" ? queue.repeatMode : REPEAT_OFF,
             };
             sessionSettings = previous;
+            // What played before isn't for the session.
+            startedHere = null;
             reportedAutoplay = previous.autoplay;
             followSessionSettings();
             return previous;
@@ -1422,6 +1445,10 @@
     let bufferingSince = null;
     let unsubscribe = null;
     let interrupted = false;
+    // Since when an advertisement still reported as running has been over.
+    let adOverAt = null;
+    // The last song the user started here that isn't from the session.
+    let startedHere = null;
 
     /** Whether the current track is still on its way (loading or buffering). */
     function trackLoading(queue = readQueue()) {
@@ -1493,17 +1520,111 @@
     /**
      * Advertisements interrupt playback for listeners without a
      * subscription. The session goes on without this client meanwhile:
-     * tell the runtime, which steps out and rejoins afterwards.
+     * tell the runtime, which steps out and rejoins afterwards. A list the
+     * user starts can begin with one, so what they did to the queue until
+     * it is over is still shared, before the rejoin puts the session's
+     * queue back (seen live: the list was lost).
      */
     function noteInterruption() {
         keepAdGoing();
         const active = isAdPlaying();
+        if (active || !interrupted) adOverAt = null;
+        if (active || interrupted) {
+            const shared = shareQueueChanges();
+            if (!active && !shared && Date.now() - (adOverAt ??= Date.now()) < AD_SWAPS_TIMEOUT_MS) return true;
+        }
         if (active === interrupted) return active;
         interrupted = active;
         sessionPlay = null; // the advertisement's doing from here on
         sendEvent("Interruption", { active, reason: "advertisement" });
         if (!active) rebase();
         return active;
+    }
+
+    /**
+     * The operations that turn `before`'s queue and current song into
+     * `after`'s; empty when they are the same.
+     */
+    function queueOperations(before, after) {
+        const currentChanged = before.currentEntryId !== after.currentEntryId;
+        if (!currentChanged) {
+            const edits = queueEditOperations(before.queue, after.queue);
+            if (edits) return edits;
+        } else if (after.currentEntryId && before.queue[1]?.entryId === after.currentEntryId) {
+            const edits = queueEditOperations(before.queue.slice(1), after.queue);
+            if (edits) {
+                return [{
+                    type: "playback.advance",
+                    targetEntryId: after.currentEntryId,
+                    positionMs: after.playback.positionMs,
+                    isPlaying: after.playback.isPlaying,
+                }, ...edits];
+            }
+        }
+        return [{
+            type: "queue.replace",
+            entries: after.queue,
+            currentEntryId: after.currentEntryId,
+        }];
+    }
+
+    /**
+     * Start the next pass of swaps, if there is one to do. Whether the
+     * current item is being swapped: then nothing can be shared yet.
+     */
+    function swapNextVideos(queue) {
+        if (!sessionSettings || swapRunning) return false;
+        const videos = videosToSwap(queue);
+        if (!videos.length) return false;
+        if (videos[0] === queue[0]) {
+            swapVideos([videos[0]]);
+            return true;
+        }
+        // The next few first, then the rest: all 50 of a radio at once took
+        // 27 s (verified live).
+        const soon = videos.filter(entry => queue.indexOf(entry) < VIDEO_SWAP_FIRST);
+        swapVideos(soon.length ? soon : videos);
+        return false;
+    }
+
+    /**
+     * Around an advertisement: share a list the user starts, or their move
+     * to another of the session's songs, but not playback. Not what the page
+     * does: behind a song the session started it adds what followed in its
+     * own last list, which an advertisement lets through (seen live: 21 songs
+     * nobody chose ended up in the session).
+     * False while songs are still being found for the list's videos.
+     */
+    function shareQueueChanges() {
+        if (holding) return false;
+        if (applying > 0 || Date.now() < suppressLocalChangesUntil) {
+            rebase();
+            return true;
+        }
+        const queue = readQueue();
+        const before = baseline;
+        if (!queue.length || !before) return true;
+        const currentId = entryIdFor(queue[0].key);
+        const moved = currentId !== before.currentEntryId;
+        const theirs = moved ? !fromSession.has(currentId) : currentId === startedHere;
+        if (!moved && !theirs) return true;
+        if (theirs && swapNextVideos(queue)) return false;
+        swappedCurrent = false;
+        const after = stateFromQueue(queue);
+        // The app's own autoplay isn't the session's: the rejoin undoes it.
+        if (isOwnAutoplay(before, after, appState().queue?.autoplay === true)) return true;
+        if (theirs) {
+            startedHere = currentId;
+        } else {
+            const index = before.queue.findIndex(entry => entry.entryId === currentId);
+            if (index < 0) return true;
+            after.queue = before.queue.slice(index);
+        }
+        baseline = after;
+        baselineSettled = false;
+        userSeeked = false;
+        queueOperations(before, after).forEach(sendOperation);
+        return !swapRunning;
     }
 
     function emitLocalChanges() {
@@ -1522,19 +1643,7 @@
         const queue = readQueue();
         // The next pass of swaps. Videos waiting for theirs aren't reported
         // (see `stateFromQueue`), so what is known can be shared meanwhile.
-        if (sessionSettings && !swapRunning) {
-            const videos = videosToSwap(queue);
-            if (videos[0] && videos[0] === queue[0]) {
-                swapVideos([videos[0]]);
-                return;
-            }
-            if (videos.length) {
-                // The next few first, then the rest: all 50 of a radio at
-                // once took 27 s (verified live).
-                const soon = videos.filter(entry => queue.indexOf(entry) < VIDEO_SWAP_FIRST);
-                swapVideos(soon.length ? soon : videos);
-            }
-        }
+        if (swapNextVideos(queue)) return;
 
         // A track that is loading or buffering hasn't arrived yet.
         const loading = trackLoading(queue);
@@ -1563,34 +1672,8 @@
         }
 
         const currentChanged = before.currentEntryId !== after.currentEntryId;
-        let reported = false;
-
-        if (currentChanged && after.currentEntryId && before.queue[1]?.entryId === after.currentEntryId) {
-            const edits = queueEditOperations(before.queue.slice(1), after.queue);
-            if (edits) {
-                sendOperation({
-                    type: "playback.advance",
-                    targetEntryId: after.currentEntryId,
-                    positionMs: after.playback.positionMs,
-                    isPlaying: after.playback.isPlaying,
-                });
-                edits.forEach(sendOperation);
-                reported = true;
-            }
-        } else if (!currentChanged) {
-            const edits = queueEditOperations(before.queue, after.queue);
-            if (edits) {
-                edits.forEach(sendOperation);
-                reported = true;
-            }
-        }
-        if (!reported) {
-            sendOperation({
-                type: "queue.replace",
-                entries: after.queue,
-                currentEntryId: after.currentEntryId,
-            });
-        }
+        if (currentChanged && !fromSession.has(after.currentEntryId)) startedHere = after.currentEntryId;
+        queueOperations(before, after).forEach(sendOperation);
 
         if (before.playback.isPlaying !== after.playback.isPlaying) {
             sendOperation({ type: "playback.setPlaying", isPlaying: after.playback.isPlaying });
@@ -1764,7 +1847,10 @@
     function holdCurrentVideo() {
         if (!sessionSettings || swapRunning || applying > 0 || Date.now() < suppressLocalChangesUntil) return;
         const video = currentVideoToSwap();
-        if (video) swapVideos([video]);
+        if (!video) return;
+        // Not the page's own from before the session, behind an advertisement.
+        if ((interrupted || isAdPlaying()) && entryIdFor(video.key) === baseline?.currentEntryId) return;
+        swapVideos([video]);
     }
 
     async function lookUpAll(videos) {
