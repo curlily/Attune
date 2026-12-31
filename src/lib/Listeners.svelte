@@ -279,6 +279,11 @@
       color var(--base),
       opacity var(--fast);
   }
+  /* Centred, small text sits a pixel high: this puts its capitals level with
+     the icon, and it on the name's baseline. */
+  .words {
+    translate: 0 1px;
+  }
   .words.quiet {
     position: absolute;
     width: 1px;
