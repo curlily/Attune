@@ -2048,6 +2048,33 @@ async fn the_hosts_autoplay_adds_a_song_once_the_last_one_starts() {
 }
 
 #[tokio::test]
+async fn a_song_autoplay_added_is_not_reported_but_a_queued_one_is() {
+    let (_server, _a, a_provider, b, b_provider) = autoplay_session(Some(&["r1"]), None).await;
+    let mut b_seen = b.activity();
+    a_provider.local(advance("s2"));
+    eventually("the host's pick is up next", || {
+        b_provider.titles() == ["Song s2", "Song r1"]
+    })
+    .await;
+    a_provider.local(Op::QueueInsert {
+        entry: entry("s3"),
+        index: 2,
+    });
+
+    let mut added = Vec::new();
+    while added.is_empty() {
+        let seen = timeout(WAIT, b_seen.recv())
+            .await
+            .expect("B hears")
+            .expect("open");
+        if let Activity::Added { title, .. } = seen {
+            added.push(title);
+        }
+    }
+    assert_eq!(added, ["Song s3"], "only what someone queued");
+}
+
+#[tokio::test]
 async fn a_guests_autoplay_does_not_count() {
     let (_server, _a, a_provider, _b, b_provider) = autoplay_session(None, Some(&["r1"])).await;
     a_provider.local(advance("s2"));

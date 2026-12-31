@@ -1606,7 +1606,7 @@ impl<B: ProviderBridge> Worker<B> {
         // one, or hosting began near its end): then go on to the new one.
         let ended = self.last_song_ended();
         let entry = QueueEntry {
-            entry_id: Uuid::new_v4().to_string(),
+            entry_id: format!("{}{}", activity::AUTOPLAY_ENTRY_PREFIX, Uuid::new_v4()),
             track,
             added_by: None,
         };

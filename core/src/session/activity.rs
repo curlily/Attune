@@ -7,6 +7,11 @@ use serde::Serialize;
 
 use crate::protocol::{Participant, RepeatMode, SessionMusicState, SessionOperation};
 
+/// Starts the entry ID of a song the host's autoplay added, so everyone else
+/// can tell nobody queued it. In the ID because every relay and client passes
+/// those on unchanged, while an older one would drop a field it doesn't know.
+pub const AUTOPLAY_ENTRY_PREFIX: &str = "autoplay-";
+
 /// Something someone else did. `by` is their display name; `None` for a
 /// change the server made itself (e.g. skipping a song nobody can play).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -103,6 +108,12 @@ pub fn from_operation(
             }
         }
         SessionOperation::PlaybackSeek { .. } => Activity::Seeked { by },
+        // Autoplay's pick: nobody did anything.
+        SessionOperation::QueueInsert { entry, .. }
+            if entry.entry_id.starts_with(AUTOPLAY_ENTRY_PREFIX) =>
+        {
+            return None;
+        }
         SessionOperation::QueueInsert { entry, .. } => Activity::Added {
             by,
             title: entry.track.title.clone(),
